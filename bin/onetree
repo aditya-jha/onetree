@@ -1917,7 +1917,7 @@ each_main() {
 # takes a clean detached checkout whose HEAD is on a remote ref (or a fetched PR head) whatever its age or PR state,
 # since it holds nothing of its own
 remove_one() {
-  local main=$1 path=$2 force=${3:-0} dry=${4:-0} explicit=${5:-0} line branch dirty unpushed pr prhead lock live head int merged=0 ghmerged=0 review=0 closed=0 onremote=0 rev="" label age stale source
+  local main=$1 path=$2 force=${3:-0} dry=${4:-0} explicit=${5:-0} line branch dirty unpushed pr prhead lock live head int merged=0 ghmerged=0 review=0 closed=0 onremote=0 inint=0 rev="" label age stale source
   line=$(status_line "$main" "$path"); IFS=$'\t' read -r _ branch dirty unpushed pr prhead lock live <<<"$line"
   head=$(git -C "$path" rev-parse HEAD); int=$(integration "$main"); stale=$(( $(cfg stale "$main" 24) * 3600 )); remotes_resolve "$main"
   if [[ "$branch" == "(detached)" ]] && is_review "$path"; then rev=$(review_branch_of "$path"); review=1; fi
@@ -1936,7 +1936,7 @@ remove_one() {
     fi
   fi
   # the base's copy: a fork's integration branch may lag
-  git -C "$path" merge-base --is-ancestor HEAD "$RB/$int" 2>/dev/null && merged=1
+  git -C "$path" merge-base --is-ancestor HEAD "$RB/$int" 2>/dev/null && { merged=1; inint=1; }
   [[ "$branch" == "(detached)" ]] && git -C "$path" for-each-ref --contains HEAD --format=x refs/remotes refs/onetree/pr 2>/dev/null | grep -q . && merged=1
   # still at the head it was made from, or on a remote: nothing here to lose, even after a squash merge deleted the
   # branch. A commit made here keeps it below.
@@ -1961,15 +1961,17 @@ remove_one() {
     if [[ $explicit == 1 && "$branch" == "(detached)" && "$unpushed" == 0 ]]; then onremote=1
     else
     [[ "$pr" == OPEN ]]     && { gc_out keep pr-open "PR open ($label)"; return 1; }
-    # before the age check, or a merged PR reads as "no merged PR"
-    [[ "$pr" == MERGED && $ghmerged == 0 ]] && { gc_out keep after-merge "commits after the merged PR head ($label)"; return 1; }
+    # before the age check, or a merged PR reads as "no merged PR"; a head already in integration (synced after the
+    # merge) holds nothing of its own, so the age check decides
+    [[ "$pr" == MERGED && $ghmerged == 0 && $inint == 0 ]] && { gc_out keep after-merge "commits after the merged PR head ($label)"; return 1; }
     if [[ $ghmerged == 0 ]]; then age=$(( $(date +%s) - $(mtime "$path/.git") )); [[ $age -lt $stale ]] && { gc_out keep young "no merged PR and younger than $((stale/3600))h"; return 1; }; fi
     # CLOSED: the PR was abandoned. If every commit is already on origin, this checkout is a copy of that abandoned
     # branch — after the stale window, drop it. Unique local commits still keep it as not-merged. Review checkouts
     # already go via $review.
     [[ $review == 0 && "$pr" == CLOSED && "$unpushed" == 0 ]] && closed=1
     [[ $merged == 1 || $closed == 1 ]]      || { gc_out keep not-merged "$label not merged (pr=$pr, unpushed=$unpushed)"; return 1; }
-    [[ $ghmerged == 1 || $review == 1 || "$unpushed" == 0 ]] || { gc_out keep unpushed "$unpushed unpushed commit(s)"; return 1; }
+    # in integration: every commit is on the base, whatever a stale pushed branch lacks
+    [[ $ghmerged == 1 || $review == 1 || $inint == 1 || "$unpushed" == 0 ]] || { gc_out keep unpushed "$unpushed unpushed commit(s)"; return 1; }
     fi
   fi
   local how='in-integration'; [[ $ghmerged == 1 ]] && how='pr-merged'; [[ $onremote == 1 ]] && how='on-remote'; [[ $review == 1 ]] && how='review'; [[ $closed == 1 ]] && how='pr-closed'; [[ $force == 1 ]] && how='forced'

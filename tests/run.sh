@@ -469,6 +469,7 @@ for a in "$@"; do
 done
 case "$branch" in
   feature/closed-a|feature/closed-b|feature/closed-c) echo "CLOSED deadbeef" ;;
+  feature/synced-a|feature/synced-b) cat "$HOME/${branch#feature/}.pr" ;;
 esac
 exit 0
 GH
@@ -495,6 +496,22 @@ gc=$($ONETREE gc --json --fresh "$MAIN")
 eq "gc: removes the pushed CLOSED worktree and its local branch, keeps the origin branch and the worktrees holding unique commits, records pr-closed" \
   "$(jq -c 'map(select(.slug == "closed-a"))[0].gc | [.action, .code]' <<<"$gc") $([[ -d "$ca" ]] && echo dir || echo nodir) $(git -C "$MAIN" show-ref -q --verify refs/heads/feature/closed-a && echo branch || echo nobranch) $(git -C "$TMP/origin.git" show-ref -q --verify refs/heads/feature/closed-a && echo origin-kept) $([[ -d "$cb" && -d "$cc" ]] && echo others-kept) $($ONETREE events --json --kind gc | jq '[.[] | select(.code == "pr-closed")] | length')" \
   '["remove","pr-closed"] nodir nobranch origin-kept others-kept 1'
+
+# ---- MERGED, then the checkout moved past the PR head: synced with main it holds nothing of its own and goes; a
+# commit of its own made after the merge keeps it as after-merge
+for s in synced-a synced-b; do
+  p=$($ONETREE new "$s" "$MAIN")
+  ( cd "$p" && echo "$s" > "$s.txt" && git add "$s.txt" && git commit -qm "$s" && git push -q -u origin "feature/$s" )
+  echo "MERGED $(git -C "$p" rev-parse HEAD)" > "$TMP/$s.pr"
+  ( cd "$MAIN" && git fetch -q origin && git merge -q --no-ff -m "merge $s" "origin/feature/$s" && git push -q origin main )
+done
+( cd "$MAIN" && git commit -q --allow-empty -m "after the merges" && git push -q origin main )
+sa=$TMP/worktrees/main/synced-a; sb=$TMP/worktrees/main/synced-b
+( cd "$sa" && git pull -q --ff-only origin main )
+git -C "$sb" commit -q --allow-empty -m "own work after the merge"
+json_is "gc: a merged checkout synced past its PR head with main would go; one with its own commit after the merge is kept as after-merge" "$($ONETREE gc --dry-run --json --fresh "$MAIN")" \
+  '(map(select(.slug == "synced-a"))[0] | .gc.action == "would-remove" and .gc.code == "in-integration")
+   and (map(select(.slug == "synced-b"))[0] | .gc.action == "keep" and .gc.code == "after-merge")'
 
 # ==== part 2
 # ---- command-position parser: classify the command word, not a regex over the line

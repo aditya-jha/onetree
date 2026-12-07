@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- gc kept a worktree forever as `after-merge` (commits after the merged PR
+  head) when its PR had merged and the checkout was then synced with the
+  integration branch, though every commit was already there. Such a worktree
+  now goes as `in-integration` after the stale window, also when the pushed PR
+  branch still exists on the remote. A commit of its own after the merge still
+  keeps it.
+
 - A repo registered inside a worktree, such as an agent's test fixture in a
   scratch folder, stayed in the registry after gc removed that worktree, and
   every later `gc --all` failed on it with `gc cannot inspect`. Removing a

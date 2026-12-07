@@ -102,7 +102,7 @@ unregistered: see [Production checkouts](docs/reference.md#production-checkouts)
   its head and, after a stale window (24 h by default), one whose PR closed
   with every commit pushed or that holds nothing beyond the integration
   branch. It keeps one that has uncommitted changes, a live process, an open
-  PR, commits after the merged head, a changed gitignored file you listed in
+  PR, commits of its own after the merged head, a changed gitignored file you listed in
   `keep`, or that another tool made. Every removal is logged;
   `onetree rm --force` is the only way to discard work.
   On macOS, `onetree install --gc-mode opportunistic` moves that hourly check

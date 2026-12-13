@@ -701,6 +701,21 @@ the user. The Codex app makes its own worktrees (`~/.codex/worktrees`) and runs
 its environment's setup script in each; `onetree snippet` says how to make that
 script run `onetree bootstrap "$CODEX_WORKTREE_PATH"`.
 
+The Claude app's sidebar groups sessions by the folder each one started in.
+A session started with **Worktree** on keeps its repo there. `change_directory`
+makes the worktree that folder, so the session shows as a project of its own,
+and once gc removes the worktree that project points at nothing. Only the app
+can archive a session, so in a Claude app session that someone is using,
+`onetree session` lists such sessions for Claude to archive with the app's
+`archive_session` tool. Claude archives them when the user has given a
+standing OK, and otherwise asks once. A session is listed when it isn't
+archived, has been idle for an hour, and started in a folder that onetree's gc
+or `rm` removed over an hour ago and that is still gone (per onetree's event
+log). onetree only reads the app's records
+(`~/Library/Application Support/Claude/claude-code-sessions`). They can run to
+100 MB, so a background scan keeps a list in onetree's cache at most an hour old,
+and the hook re-reads only the records on that list.
+
 ### Other tools' worktrees, and coming back
 
 gc removes only worktrees onetree made: they carry a marker in their git

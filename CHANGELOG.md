@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- In the Claude desktop app, a session that moved into a worktree with
+  `change_directory` stayed in the sidebar as a project of its own after gc
+  removed that worktree. A new Claude app session is now told about these
+  sessions (idle for an hour, worktree removed by onetree over an hour ago) and
+  archives them with the app's own archive tool, or asks first when the user
+  has not given a standing OK.
+
 - gc kept a worktree forever as `after-merge` (commits after the merged PR
   head) when its PR had merged and the checkout was then synced with the
   integration branch, though every commit was already there. Such a worktree

@@ -9,6 +9,11 @@
   archives them with the app's own archive tool, or asks first when the user
   has not given a standing OK.
 
+- That list took in every Claude account on the Mac, though the app archives
+  only the signed-in account's sessions: another account's leftover came back
+  at each start as "not found". A session now hears only of its own account's,
+  and each account's are cleared from a session in that account.
+
 - gc kept a worktree forever as `after-merge` (commits after the merged PR
   head) when its PR had merged and the checkout was then synced with the
   integration branch, though every commit was already there. Such a worktree

@@ -711,10 +711,15 @@ can archive a session, so in a Claude app session that someone is using,
 standing OK, and otherwise asks once. A session is listed when it isn't
 archived, has been idle for an hour, and started in a folder that onetree's gc
 or `rm` removed over an hour ago and that is still gone (per onetree's event
-log). onetree only reads the app's records
-(`~/Library/Application Support/Claude/claude-code-sessions`). They can run to
-100 MB, so a background scan keeps a list in onetree's cache at most an hour old,
-and the hook re-reads only the records on that list.
+log). The app can archive only the signed-in account's sessions, so a session
+is told only of sessions in its own account and org, which the app passes it
+(`CLAUDE_CODE_ACCOUNT_UUID`, `CLAUDE_CODE_ORGANIZATION_UUID`). Another
+account's leftovers wait until a session starts in that account. onetree only
+reads the app's records
+(`~/Library/Application Support/Claude/claude-code-sessions/<account>/<org>`).
+They can run to 100 MB, so a background scan keeps a list per account in
+onetree's cache, at most an hour old, and the hook re-reads only the records
+on that list.
 
 ### Other tools' worktrees, and coming back
 

@@ -1181,7 +1181,7 @@ eq "hook-remove: Claude asked, so a clean detached worktree at a remote ref goes
 DS=$TMP/desktop/acct/org; mkdir -p "$DS" "$TMP/back"; DEV=$TMP/desktop-events.jsonl; now=$(date +%s)
 for p in "$TMP/gone" "$TMP/back" "$TMP/gone-too"; do jq -nc --arg p "$p" --argjson t $((now - 7200)) '{kind: "gc", action: "remove", t: $t, path: $p}'; done > "$DEV"
 jq -nc --arg p "$TMP/gone-new" --argjson t $((now - 60)) '{kind: "gc", action: "remove", t: $t, path: $p}' >> "$DEV"
-rec() { jq -nc --arg id "local_$1" --arg o "$2" --argjson a "$3" --argjson at "$4" --arg cli "cli-$1" '{sessionId: $id, cliSessionId: $cli, originCwd: $o, cwd: $o, isArchived: $a, lastActivityAt: $at}' > "$DS/local_$1.json"; }
+rec() { mkdir -p "${5:-$DS}"; jq -nc --arg id "local_$1" --arg o "$2" --argjson a "$3" --argjson at "$4" --arg cli "cli-$1" '{sessionId: $id, cliSessionId: $cli, originCwd: $o, cwd: $o, isArchived: $a, lastActivityAt: $at}' > "${5:-$DS}/local_$1.json"; }
 old=$(( (now - 7200) * 1000 ))
 rec idle "$TMP/gone" false $old            # listed: onetree removed its folder, idle for over an hour
 rec sub "$TMP/gone/pkg" false $old         # listed: it started in a subfolder of that worktree
@@ -1191,14 +1191,18 @@ rec self "$TMP/gone-too" false $old        # the session that is starting
 rec stranger "$TMP/vanished" false $old    # its folder is gone, but onetree never removed it
 rec back "$TMP/back" false $old            # removed, then made again
 rec fresh "$TMP/gone-new" false $old       # removed under an hour ago
+rec host "$TMP/gone" false $old            # the starting session, by the app's id for it
+rec elsewhere "$TMP/gone" false $old "$TMP/desktop/other/org2"   # another account's: only a session of that account can archive it
 dhint() { env ONETREE_DESKTOP_SESSIONS="$TMP/desktop" ONETREE_EVENTS="$DEV" ONETREE_CACHE="$TMP/desktop-cache" CLAUDE_CODE_SESSION_ID=cli-self \
+  CLAUDE_CODE_HOST_SESSION_ID=local_host CLAUDE_CODE_ACCOUNT_UUID="${3-acct}" CLAUDE_CODE_ORGANIZATION_UUID="${4-org}" \
   CLAUDE_CODE_SESSION_ATTENDED="${2:-1}" ONETREE_HOST="$1" $ONETREE session </dev/null 2>/dev/null; }
-dhint claude-app >/dev/null   # the first start only begins the background scan
-for _ in $(seq 50); do [[ -s "$TMP/desktop-cache/desktop-orphans" ]] && break; sleep 0.1; done
-eq "desktop orphans: a Claude app session lists exactly the idle, unarchived sessions in a folder onetree removed over an hour ago" \
-  "$(dhint claude-app | grep 'Claude desktop session' | grep -o 'local_[a-z]*' | LC_ALL=C sort | paste -sd ' ' -)" "local_idle local_sub"
-eq "desktop orphans: other hosts, unattended runs and a record archived since the scan get no hint" \
-  "$(dhint claude-cli | grep -c 'Claude desktop session') $(dhint claude-app 0 | grep -c 'Claude desktop session') $(rec sub "$TMP/gone/pkg" true $old; dhint claude-app | grep -o 'local_[a-z]*' | paste -sd ' ' -)" "0 0 local_idle"
+dlisted() { dhint "$@" | grep 'Claude desktop session' | grep -o 'local_[a-z]*' | LC_ALL=C sort | paste -sd ' ' -; }
+dhint claude-app >/dev/null; dhint claude-app 1 other org2 >/dev/null; dhint claude-app 1 '' '' >/dev/null   # a first start only begins its account's background scan
+for _ in $(seq 50); do [[ -s "$TMP/desktop-cache/desktop-orphans-acct-org" && -s "$TMP/desktop-cache/desktop-orphans-other-org2" ]] && break; sleep 0.1; done
+eq "desktop orphans: a Claude app session lists exactly its own account's idle, unarchived sessions in a folder onetree removed over an hour ago" \
+  "$(dlisted claude-app) | $(dlisted claude-app 1 other org2)" "local_idle local_sub | local_elsewhere"
+eq "desktop orphans: other hosts, unattended runs, a session the app gave no account, and a record archived since the scan get no hint" \
+  "$(dhint claude-cli | grep -c 'Claude desktop session') $(dhint claude-app 0 | grep -c 'Claude desktop session') $(dhint claude-app 1 '' '' | grep -c 'Claude desktop session') $(rec sub "$TMP/gone/pkg" true $old; dlisted claude-app)" "0 0 0 local_idle"
 
 # ---- pi and dsh: their sessions cannot change folder, so the pi extension carries a session's commands into the worktree it made, and
 # the dsh plugin guards each call and gives a session announced in a main checkout its worktree and working directory. Both run in fake hosts under node (tests/agents.mjs), calling onetree as installed

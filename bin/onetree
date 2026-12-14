@@ -2894,14 +2894,16 @@ session_text() {
 # (checked against the app 2026-12-14). Once gc removes the worktree, its session is a dead project in the sidebar, and
 # only the app can archive it: onetree reads the app's records, never writes them. The records run to ~100 MB, too much
 # to read at every session start, so a background scan keeps "$CACHE/desktop-orphans" at most an hour old and the hook
-# re-reads only the records it lists. scan -> "<session id>\t<folder>\t<record>" for each unarchived session whose folder
-# onetree removed over an hour ago, is still gone, and that has been idle as long
+# re-reads only the records it lists. The app archives only the signed-in account's sessions, and keeps each account's
+# records apart (<account>/<org>/), so a session is told only of its own account's: the rest wait for a session there.
+# scan <records dir> -> "<session id>\t<folder>\t<record>" for each unarchived session whose folder onetree removed over an
+# hour ago, is still gone, and that has been idle as long
 desktop_orphans_scan() {
-  [[ -d "$DESKTOP_SESSIONS" && -f "$EVENTS" ]] || return 0
+  [[ -d "$1" && -f "$EVENTS" ]] || return 0
   local now gone id dir f; now=$(date +%s)
   gone=$(grep '"action":"remove"' "$EVENTS" 2>/dev/null | jq -c --argjson now "$now" 'select(.kind == "gc" and .t < $now - 3600) | .path' 2>/dev/null | jq -cs 'unique' 2>/dev/null) || return 0
   [[ -n "$gone" && "$gone" != "[]" ]] || return 0
-  find "$DESKTOP_SESSIONS" -name 'local_*.json' -type f -print0 2>/dev/null \
+  find "$1" -name 'local_*.json' -type f -print0 2>/dev/null \
     | xargs -0 jq -r --argjson gone "$gone" --argjson now "$now" --arg self "${CLAUDE_CODE_SESSION_ID:-}" '
         (.originCwd // "" | if . == "" then null else . end) as $o
         | select(.isArchived != true and $o != null and (.cliSessionId // "") != $self
@@ -2911,20 +2913,22 @@ desktop_orphans_scan() {
     | while IFS=$'\t' read -r id dir f; do [[ -n "$id" && ! -e "$dir" ]] && printf '%s\t%s\t%s\n' "$id" "$dir" "$f"; done
   return 0
 }
-# the cached list, refreshed in the background when over an hour old, less what was archived since -> "<id>\t<folder>"
+# the starting session's account's cached list, refreshed in the background when over an hour old, less what was
+# archived since -> "<id>\t<folder>". The app gives its sessions their account and org; without both, nothing is listed
 desktop_orphans() {
-  [[ -d "$DESKTOP_SESSIONS" ]] || return 0
-  local c="$CACHE/desktop-orphans" id dir f
+  local acct=${CLAUDE_CODE_ACCOUNT_UUID:-} org=${CLAUDE_CODE_ORGANIZATION_UUID:-}
+  [[ "$acct" =~ ^[A-Za-z0-9-]+$ && "$org" =~ ^[A-Za-z0-9-]+$ && -d "$DESKTOP_SESSIONS/$acct/$org" ]] || return 0
+  local c="$CACHE/desktop-orphans-$acct-$org" id dir f
   if [[ ! -f "$c" ]] || (( $(date +%s) - $(mtime "$c") > 3600 )); then
     mkdir -p "$CACHE" 2>/dev/null && touch "$c" 2>/dev/null   # one refresh at a time
-    ( desktop_orphans_scan > "$c.$$" && mv -f "$c.$$" "$c" || rm -f "$c.$$" ) </dev/null >/dev/null 2>&1 &
+    ( desktop_orphans_scan "$DESKTOP_SESSIONS/$acct/$org" > "$c.$$" && mv -f "$c.$$" "$c" || rm -f "$c.$$" ) </dev/null >/dev/null 2>&1 &
   fi
   [[ -f "$c" ]] || return 0
   local files=()
   while IFS=$'\t' read -r id dir f; do [[ -n "$id" && ! -e "$dir" && -f "$f" ]] && files+=("$f"); done < "$c"
   (( ${#files[@]} )) || return 0
-  jq -r --argjson now "$(date +%s)" --arg self "${CLAUDE_CODE_SESSION_ID:-}" \
-    'select(.isArchived != true and (.cliSessionId // "") != $self and (.lastActivityAt // 0) < ($now - 3600) * 1000)
+  jq -r --argjson now "$(date +%s)" --arg self "${CLAUDE_CODE_SESSION_ID:-}" --arg host "${CLAUDE_CODE_HOST_SESSION_ID:-}" \
+    'select(.isArchived != true and (.cliSessionId // "") != $self and .sessionId != $host and (.lastActivityAt // 0) < ($now - 3600) * 1000)
      | [.sessionId, .originCwd] | @tsv' "${files[@]}" 2>/dev/null || true
   return 0
 }

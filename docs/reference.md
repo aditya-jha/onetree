@@ -487,15 +487,21 @@ to the dsh session, so a later refusal names it.
 
 GitHub Copilot is bound by `~/.copilot/hooks/onetree.json`, which Copilot's
 runtime reads for VS Code's agent mode and the Copilot CLI alike (VS Code runs
-it as `copilot-runtime`). It uses the Claude-named events, `PreToolUse` and
-`SessionStart`, whose payload has Claude's fields and tool names (`Bash`,
-`Write`, `Edit`) but Copilot's argument names: the guard reads a file from
-`path` as well as `file_path`, passes an `Edit` that is a `str_replace_editor`
-view, and judges an `Edit` carrying a patch like `apply_patch`. The payload
-names no agent or transcript; a hook call is Copilot's when the runtime has set
-`COPILOT_HOOK_DIR`. A refusal goes to stderr with exit 2, like the others, and
-also to stdout as Copilot's `{"permissionDecision": "deny", …}`; the session
-notice is printed as `{"additionalContext": …}`, the only SessionStart output
+it as `copilot-runtime`). It uses Copilot's own events, `preToolUse` and
+`sessionStart`, whose payload is Copilot's own (`sessionId`, `toolName`,
+`toolArgs`); VS Code calls the Claude-named `PreToolUse` and `SessionStart`
+deprecated. `toolArgs` is an object, its JSON text, or for `apply_patch` the
+bare patch. The guard judges `bash` and `powershell` as Bash, `create` as
+Write, `edit` and `str_replace_editor` as Edit (its `view` is a read), and
+`apply_patch` by the files it names. A chat started before a reinstall still
+sends the Claude-named payload, which is judged too. A hook call is Copilot's
+when the runtime has set `COPILOT_HOOK_DIR` or the payload has Copilot's
+fields. A refusal goes to stderr with exit 2, like the others, and also to
+stdout as Copilot's `{"permissionDecision": "deny", …}`. A Copilot call the
+guard cannot read is refused (`unreadable call`), where other agents' bad JSON
+passes. Copilot lets a call through when a hook outlives its `timeoutSec` (20
+seconds for the guard); no hook can change that. The session notice is printed
+as `{"additionalContext": …}`, the only sessionStart output
 Copilot reads. One runtime serves every chat, so no pid ties a Copilot chat to
 the worktree it made, and a refusal names `onetree new` rather than that
 worktree.

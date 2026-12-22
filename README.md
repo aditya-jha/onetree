@@ -137,7 +137,7 @@ $ onetree events -n 4
 | Codex | `~/.codex` exists | PreToolUse hook in `~/.codex/hooks.json` | SessionStart hook | `~/.codex/AGENTS.md` | `/hooks` in Codex, again after an update changes them |
 | pi | `~/.pi/agent` exists | `~/.pi/agent/extensions/onetree.ts` | the same extension | `~/.pi/agent/AGENTS.md` | none |
 | dsh | `~/.dsh` exists | `~/.dsh/onetree-plugin.mjs`, loaded from `~/.dsh/cordis.patch.yml` | the same plugin | `~/.dsh/AGENTS.md` | none |
-| GitHub Copilot (VS Code, CLI) | `~/.copilot` exists | PreToolUse hook in `~/.copilot/hooks/onetree.json` | SessionStart hook in the same file | `~/.copilot/copilot-instructions.md` | none; a chat started before install picks the hooks up in a new chat |
+| GitHub Copilot (VS Code, CLI) | `~/.copilot` exists | preToolUse hook in `~/.copilot/hooks/onetree.json` | sessionStart hook in the same file | `~/.copilot/copilot-instructions.md` | none; a chat started before install picks the hooks up in a new chat |
 
 Every install also writes the shell wrappers (`~/.onetree-agents.sh`, sourced
 from `~/.zshrc`, and from `~/.bashrc` when it exists). By default it installs

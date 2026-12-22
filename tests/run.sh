@@ -30,7 +30,7 @@ fi
 ONETREE=${ONETREE_TEST_ROOT:-$(cd "$(dirname "$0")/.." && pwd -P)}/bin/onetree
 TMP=$(cd "$(mktemp -d)" && pwd -P); trap 'chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT
 export HOME=$TMP ONETREE_CONFIG=$TMP/config ONETREE_EVENTS=$TMP/state/events.jsonl ONETREE_SESSIONS=$TMP/state/sessions ONETREE_SESSION_PID=$$ ONETREE_CACHE=$TMP/state/cache
-while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDECODE$|CLAUDE_CODE_|CODEX_|DSH_)' || true)   # run from inside an agent, the suite must not inherit its host
+while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(CLAUDECODE$|CLAUDE_CODE_|CODEX_|COPILOT_|DSH_)' || true)   # run from inside an agent, the suite must not inherit its host
 export GIT_AUTHOR_NAME=onetree GIT_AUTHOR_EMAIL=onetree@test GIT_COMMITTER_NAME=onetree GIT_COMMITTER_EMAIL=onetree@test GIT_CONFIG_NOSYSTEM=1
 cd "$TMP"
 
@@ -177,22 +177,45 @@ st=0; printf '{"tool_name":"Bash","cwd":"%s","tool_input":{"command":"npm test"}
 eq "guard blocks npm test, and ONETREE_NO_EVENTS keeps the block out of the log (doctor probes use it)" "$st $($ONETREE events --json --kind guard | jq length)" "2 1"
 printf '{"tool_name":"Edit","cwd":"%s","tool_input":{"file_path":"README.md"},"agent":"pi"}' "$MAIN" | $ONETREE guard 2>/dev/null || true
 json_is "events: an Edit block names the file and the agent the payload declared" "$($ONETREE events --json --kind guard)" '(length == 2) and (.[1] | .tool == "Edit" and .agent == "pi" and .rule == "a write" and .file == "'"$MAIN"'/README.md" and .command == "")'
-# Copilot (VS Code's agent host, the Copilot CLI): Claude's tool names with Copilot's argument names; COPILOT_HOOK_DIR says who asks
+# Copilot (VS Code's agent host, the Copilot CLI): its own preToolUse payload, as runtime 2.0.12 sends it (toolArgs an object, a bare
+# patch for apply_patch) or with toolArgs as JSON text. COPILOT_HOOK_DIR marks every hook it runs
+cop_guard() { COPILOT_HOOK_DIR=$HOME/.copilot/hooks ONETREE_HOST=copilot ONETREE_NO_EVENTS=1 $ONETREE guard; }   # payload on stdin
+cop_table() {  # desc jq-payload rows… — each row: allow|block, the folder, the tool, its arguments as JSON
+  local desc=$1 shape=$2 row v dir t in st got wrong=""; shift 2
+  for row in "$@"; do
+    read -r v dir t in <<<"$row"; st=0
+    jq -nc --arg cwd "$dir" --arg t "$t" --argjson in "$in" "$shape" | cop_guard >/dev/null 2>&1 || st=$?
+    case $st in 0) got=allow ;; 2) got=block ;; *) got="exit $st" ;; esac
+    [[ "$got" == "$v" ]] || wrong+=" want $v, got $got: $t $in in $dir;"
+  done
+  eq "$desc" "$wrong" ""
+}
+COP_NATIVE='{sessionId: "s-cop", timestamp: 1797932892563, cwd: $cwd, toolCallId: "c1", toolName: $t, toolArgs: $in}'
+cop_table "copilot: in a guarded main its edits, patches and mutating commands are refused, reads pass; in a worktree edits pass" "$COP_NATIVE" \
+  "block $MAIN edit {\"path\":\"$MAIN/README.md\",\"old_str\":\"hi\",\"new_str\":\"ho\"}" "block $MAIN create {\"path\":\"new.txt\",\"file_text\":\"x\"}" \
+  "block $MAIN edit {\"path\":\"README.md\",\"file_path\":\"/elsewhere/x\",\"command\":\"view\"}" \
+  "block $MAIN str_replace_editor {\"command\":\"str_replace\",\"path\":\"README.md\"}" "allow $MAIN str_replace_editor {\"command\":\"view\",\"path\":\"README.md\"}" \
+  "block $MAIN apply_patch \"*** Begin Patch\\n*** Update File: README.md\\n@@\\n-hi\\n+ho\\n*** End Patch\"" "block $p apply_patch {\"input\":\"*** Begin Patch\\n*** Delete File: $MAIN/README.md\\n*** End Patch\"}" \
+  "block $MAIN bash {\"command\":\"git stash\",\"description\":\"x\"}" "block $MAIN bash \"{\\\"command\\\":\\\"git stash\\\"}\"" "block $MAIN powershell {\"command\":\"git stash\"}" \
+  "allow $MAIN bash {\"command\":\"git status\",\"description\":\"x\"}" "allow $MAIN bash \"{\\\"command\\\":\\\"git status\\\"}\"" "allow $MAIN view {\"path\":\"README.md\"}" "allow $MAIN grep \"x\"" \
+  "allow $p edit {\"path\":\"README.md\",\"old_str\":\"hi\",\"new_str\":\"ho\"}" "allow $MAIN create {\"path\":\"$p/new.txt\",\"file_text\":\"x\"}" "allow $p apply_patch \"*** Begin Patch\\n*** Update File: README.md\\n*** End Patch\""
+cop_table "copilot: a chat started before a reinstall still runs the PascalCase hook, and its payload is judged as before" \
+  '{hook_event_name: "PreToolUse", session_id: "s-cop", cwd: $cwd, tool_name: $t, tool_input: $in}' \
+  "block $MAIN Edit {\"path\":\"README.md\",\"old_str\":\"hi\",\"new_str\":\"*** Begin Patch\\n*** Update File: /elsewhere/x\\n*** End Patch\"}" "allow $MAIN Edit {\"command\":\"view\",\"path\":\"README.md\"}" \
+  "block $MAIN Edit \"*** Begin Patch\\n*** Update File: README.md\\n*** End Patch\"" "block $MAIN Bash {\"command\":\"git stash\"}" "allow $MAIN Bash {\"command\":\"git status\"}"
 cop_wrong=""
-for row in 'block Write {"path":"new.txt","file_text":"x"}' 'block Edit {"path":"README.md","old_str":"hi","new_str":"ho"}' 'block Edit {"path":"README.md","old_str":"hi","new_str":"*** Begin Patch\n*** Update File: /elsewhere/x\n*** End Patch"}' \
-  'allow Edit {"command":"view","path":"README.md"}' 'block Edit "*** Begin Patch\n*** Update File: README.md\n@@\n-hi\n+ho\n*** End Patch"' \
-  'block Bash {"command":"git stash","description":"x"}' 'allow Bash {"command":"git status","description":"x"}' 'allow Read {"path":"README.md"}'; do
-  v=${row%% *}; r=${row#* }; t=${r%% *}; in=${r#* }
-  st=0; jq -nc --arg cwd "$MAIN" --arg t "$t" --argjson in "$in" '{hook_event_name: "PreToolUse", session_id: "s-cop", cwd: $cwd, tool_name: $t, tool_input: $in}' |
-    COPILOT_HOOK_DIR=$HOME/.copilot/hooks ONETREE_NO_EVENTS=1 $ONETREE guard >/dev/null 2>&1 || st=$?
-  case $st in 0) got=allow ;; 2) got=block ;; *) got="exit $st" ;; esac
-  [[ "$got" == "$v" ]] || cop_wrong+=" want $v, got $got: $t $in;"
+for bad_call in '' 'not json' '{"toolName":"bash","toolArgs":' '[]' '{}' '{"cwd":"/","toolArgs":{"command":"ls"}}' '{"toolName":"bash","toolArgs":"ls"}' '{"toolName":"bash","toolArgs":{"cmd":"ls"}}' \
+  '{"toolName":"edit","toolArgs":{"file":"x"}}' '{"toolName":"create"}' '{"toolName":"apply_patch","toolArgs":{}}'; do
+  st=0; cop_out=$(printf '%s' "$bad_call" | cop_guard 2>/dev/null) || st=$?
+  [[ $st == 2 && "$(jq -r .permissionDecision <<<"$cop_out")" == deny ]] || cop_wrong+=" exit $st: $bad_call;"
 done
-eq "copilot: the guard reads Copilot's write, edit, patch and bash calls (path, a string patch; an edit's own text is no patch); a view or read passes" "$cop_wrong" ""
-cop_out=$(jq -nc --arg cwd "$MAIN" '{session_id: "s-cop", cwd: $cwd, tool_name: "Bash", tool_input: {command: "git stash"}}' | COPILOT_HOOK_DIR=$HOME/.copilot/hooks ONETREE_HOST=copilot ONETREE_NO_EVENTS=1 $ONETREE guard 2>/dev/null || true)
+eq "copilot: a call the guard cannot read is denied, never let through" "$cop_wrong" ""
+st=0; printf '%s' '{"toolName":"bash","toolArgs":' | ONETREE_NO_EVENTS=1 $ONETREE guard >/dev/null 2>&1 || st=$?
+eq "copilot: its payload is known by toolName too, without COPILOT_HOOK_DIR" "$st" 2
+cop_out=$(jq -nc --arg cwd "$MAIN" --arg t bash --argjson in '{"command":"git stash"}' "$COP_NATIVE" | cop_guard 2>/dev/null || true)
 json_is "copilot: a refusal is also Copilot's deny JSON on stdout" "$cop_out" '.permissionDecision == "deny" and (.permissionDecisionReason | test("read-only main checkout.*cd <path> &&"))'
-cop_ctx=$(cd "$MAIN" && jq -nc --arg cwd "$MAIN" '{hook_event_name: "SessionStart", session_id: "s-cop", cwd: $cwd, source: "new"}' | COPILOT_HOOK_DIR=$HOME/.copilot/hooks ONETREE_HOST=copilot ONETREE_SESSION_PID=424240 $ONETREE session)
-json_is "copilot: the session hint arrives as additionalContext JSON (Copilot's only SessionStart output), and the session is recorded as agent copilot" \
+cop_ctx=$(cd "$MAIN" && jq -nc --arg cwd "$MAIN" '{sessionId: "s-cop", timestamp: 1797932891531, cwd: $cwd, source: "new", initialPrompt: "go"}' | ONETREE_HOST=copilot ONETREE_SESSION_PID=424240 $ONETREE session)
+json_is "copilot: sessionStart gets the hint as additionalContext JSON (the only output it reads), and the session is recorded as agent copilot, from the payload alone" \
   "$(jq -c --slurpfile r "$TMP/state/sessions/424240.json" '. + {rec: $r[0]}' <<<"$cop_ctx")" \
   '(.additionalContext | test("guarded read-only mirror.*cd <path> &&")) and .rec.agent == "copilot" and .rec.session == "s-cop"'
 has "session mode: non-interactive sessions still receive a registered guarded checkout's safety notice" \
@@ -1631,7 +1654,10 @@ eq "install: onetree's Codex guard keeps its place among the user's hooks, a rei
   "[\"/opt/a.sh\",\"$HOME/.local/bin/onetree guard\",\"/opt/b.sh\"] same-file 1"
 json_is "install: onetree owns handlers, not groups: the user's handler sharing onetree's group stays, an MCP hook (no command) stays, and onetree's own group is added" "$(jq -c .hooks.SessionStart "$HOME/.codex/hooks.json")" \
   '. == [{hooks: [{type: "command", command: "/opt/my-audit"}]}, {hooks: [{type: "mcp_tool", server: "s", tool: "t"}]}, {hooks: [{type: "command", command: "'"$HOME"'/.local/bin/onetree session", timeout: 10}]}]'
-mkdir -p "$HOME/.dsh" "$HOME/.copilot"; printf -- '- id: webserver\n  config: {}\n' > "$HOME/.dsh/cordis.patch.yml"
+mkdir -p "$HOME/.dsh" "$HOME/.copilot/hooks"
+jq -n --arg b "$HOME/.local/bin/onetree" '{version: 1, hooks: {PreToolUse: [{type: "command", command: ($b + " guard"), timeoutSec: 20}], SessionStart: [{type: "command", command: ($b + " session"), timeoutSec: 10}]}}' > "$HOME/.copilot/hooks/onetree.json"
+cop_doc() { doctor_json | jq -c '[.checks[] | select(.name | test("^Copilot hooks point at")) | .ok]'; }; cop_old=$(cop_doc)
+printf -- '- id: webserver\n  config: {}\n' > "$HOME/.dsh/cordis.patch.yml"
 PATH="$WRAP_INSTALL_BIN:$PATH" $ONETREE install >/dev/null; PATH="$WRAP_INSTALL_BIN:$PATH" $ONETREE install >/dev/null
 eq "install (Linux): one hourly gc job in the crontab, however often install runs" "$(grep -c 'onetree gc --all' "$HOME/fake-crontab")" 1
 out=$(CI=1 PATH="$WRAP_INSTALL_BIN:$PATH" $ONETREE install --gc-mode opportunistic)
@@ -1643,9 +1669,9 @@ eq "install (Linux): switching back to scheduled restores exactly one job" \
 eq "install: dsh gets onetree's plugin and one managed insert row, the user's own rows kept, however often install runs" \
   "$(grep -c 'id: onetree' "$HOME/.dsh/cordis.patch.yml") $(grep -c 'id: webserver' "$HOME/.dsh/cordis.patch.yml") $(grep -cF "name: '$HOME/.dsh/onetree-plugin.mjs'" "$HOME/.dsh/cordis.patch.yml") $(grep -cF "\"$HOME/.local/bin/onetree\"" "$HOME/.dsh/onetree-plugin.mjs")" "1 1 1 1"
 rm -rf "$HOME/.dsh"
-json_is "install: Copilot gets its own hook file (guard on PreToolUse, session on SessionStart) and the rules in ~/.copilot/copilot-instructions.md" \
-  "$(jq -c --arg r "$(grep -c 'onetree:start' "$HOME/.copilot/copilot-instructions.md")" '. + {rules: $r}' "$HOME/.copilot/hooks/onetree.json")" \
-  '.version == 1 and .hooks.PreToolUse == [{type: "command", command: "'"$HOME"'/.local/bin/onetree guard", timeoutSec: 20}] and .hooks.SessionStart == [{type: "command", command: "'"$HOME"'/.local/bin/onetree session", timeoutSec: 10}] and .rules == "1"'
+json_is "install: Copilot's hook file from an earlier onetree (PascalCase events) fails doctor and is replaced whole by preToolUse and sessionStart; the rules go in ~/.copilot/copilot-instructions.md" \
+  "$(jq -c --arg r "$(grep -c 'onetree:start' "$HOME/.copilot/copilot-instructions.md")" --arg ls "$(ls "$HOME/.copilot/hooks")" --arg doc "$cop_old $(cop_doc)" '. + {rules: $r, ls: $ls, doc: $doc}' "$HOME/.copilot/hooks/onetree.json")" \
+  '.version == 1 and .hooks == {preToolUse: [{type: "command", command: "'"$HOME"'/.local/bin/onetree guard", timeoutSec: 20}], sessionStart: [{type: "command", command: "'"$HOME"'/.local/bin/onetree session", timeoutSec: 10}]} and .rules == "1" and .ls == "onetree.json" and .doc == "[false] [true]"'
 drift() { doctor_json | jq -c '[.checks[] | select(.name | test("^installed onetree is the one in|^shell wrappers are what this onetree writes|^claude has this onetree.s rules")) | .ok]'; }
 d1=$(drift)
 cp "$HOME/.onetree-agents.sh" "$TMP/wrappers.bak"; echo '# edited' >> "$HOME/.onetree-agents.sh"

@@ -65,7 +65,7 @@
 #   doctor [--json]            check all of that; rules: print the rules block; version: print the version
 #
 # Hooks and adapters (called by agents and wrappers, not by hand)
-#   guard                      PreToolUse (Claude, Codex, Copilot) and tool_call (pi, dsh): refuse changes to a guarded main
+#   guard                      PreToolUse (Claude, Codex, Copilot's preToolUse) and tool_call (pi, dsh): refuse changes to a guarded main
 #   session                    SessionStart: record the session; one line of guidance where it matters
 #   hook-create | hook-remove  Claude Code WorktreeCreate / WorktreeRemove
 #   auto <agent>|--check | bound [--session S] [--pid P] | render pi|dsh
@@ -2838,10 +2838,12 @@ session_noninteractive() {
 }
 # ---- session: the SessionStart hook, and the rules block each agent's instructions carry
 # SessionStart hook: records the session; quiets non-interactive onboarding, never registered-repo safety guidance
-# Copilot takes a SessionStart hook's output only as JSON, its additionalContext; the others take the text as it is
+# Copilot takes a sessionStart hook's output only as JSON, its additionalContext; the others take the text as it is
 cmd_session() {
-  local j="" out
+  local j="" out n
   [[ -t 0 ]] || j=$(cat 2>/dev/null || true)
+  # Copilot's own payload says sessionId; everything below reads session_id
+  if [[ "$j" == *'"sessionId"'* ]] && n=$(jq -c 'if has("sessionId") and (has("session_id") | not) then . + {session_id: .sessionId, agent: (.agent // "copilot")} else . end' <<<"$j" 2>/dev/null); then j=$n; fi
   [[ "$(agent_from_payload "$j")" == copilot ]] || session_text "$j"
   out=$(session_text "$j"); [[ -z "$out" ]] || jq -n --arg c "$out" '{additionalContext: $c}'
   exit 0
@@ -3514,14 +3516,14 @@ write_dsh_plugin() {
   mv "$tmp" "$f"
 }
 # Copilot's runtime (VS Code's agent host and the Copilot CLI) reads every *.json in ~/.copilot/hooks: this file is
-# onetree's alone. The Claude-named events send Claude's payload (tool_name, tool_input, session_id, cwd) with
-# Copilot's argument names (path, command)
+# onetree's alone. Copilot's own event names send its own payload (toolName, toolArgs, sessionId), which copilot_call
+# reads; VS Code calls the Claude-named events (PreToolUse) deprecated
 COPILOT_HOOKS=$HOME/.copilot/hooks/onetree.json
 write_copilot_hooks() {
   mkdir -p "$(dirname "$COPILOT_HOOKS")"
   jq -n --arg bin "$BIN" '{version: 1, hooks: {
-    PreToolUse: [{type: "command", command: ($bin + " guard"), timeoutSec: 20}],
-    SessionStart: [{type: "command", command: ($bin + " session"), timeoutSec: 10}]}}' > "$COPILOT_HOOKS.$$" && mv "$COPILOT_HOOKS.$$" "$COPILOT_HOOKS"   # never half a file: the runtime reads it at every chat
+    preToolUse: [{type: "command", command: ($bin + " guard"), timeoutSec: 20}],
+    sessionStart: [{type: "command", command: ($bin + " session"), timeoutSec: 10}]}}' > "$COPILOT_HOOKS.$$" && mv "$COPILOT_HOOKS.$$" "$COPILOT_HOOKS"   # never half a file: the runtime reads it at every chat
 }
 HOOK_RE='/onetree (guard|hook-create|hook-remove|session)$'   # a hook command onetree installed
 # Codex keys each hook's trust by its position (codex_trust), so a reinstall keeps onetree's group where it is and
@@ -3636,7 +3638,7 @@ cmd_install() {
   [[ -d "$HOME/.pi/agent" ]] && { write_block "$HOME/.pi/agent/AGENTS.md"; echo "rules: ~/.pi/agent/AGENTS.md"; write_pi_extension; echo "pi: ~/.pi/agent/extensions/onetree.ts (tool_call + session)"; }
   [[ -d "$HOME/.dsh" ]] && { write_block "$HOME/.dsh/AGENTS.md"; echo "rules: ~/.dsh/AGENTS.md (dsh loads this as user-global instructions)"; }
   [[ -d "$HOME/.dsh" ]] && { write_dsh_plugin; echo "dsh: ~/.dsh/onetree-plugin.mjs, loaded by ~/.dsh/cordis.patch.yml (guard + session)"; }
-  [[ -d "$HOME/.copilot" ]] && { write_copilot_hooks; echo "hooks: $COPILOT_HOOKS (PreToolUse, SessionStart; Copilot in VS Code and the Copilot CLI)"; write_block "$HOME/.copilot/copilot-instructions.md"; echo "rules: ~/.copilot/copilot-instructions.md"; }
+  [[ -d "$HOME/.copilot" ]] && { write_copilot_hooks; echo "hooks: $COPILOT_HOOKS (preToolUse, sessionStart; Copilot in VS Code and the Copilot CLI)"; write_block "$HOME/.copilot/copilot-instructions.md"; echo "rules: ~/.copilot/copilot-instructions.md"; }
   render_wrappers > "$WRAPPERS"; rm -f "$HOME/.onetree-agents.zsh"   # the file's earlier name
   for f in "$HOME/.zshrc" "$HOME/.bashrc"; do
     [[ "$f" == "$HOME/.zshrc" || -f "$f" ]] || continue
@@ -3720,7 +3722,7 @@ cmd_doctor() {
   [[ -d "$HOME/.pi/agent" ]] && chk "rules block in ~/.pi/agent/AGENTS.md" "grep -qF '$START' $HOME/.pi/agent/AGENTS.md"
   [[ -d "$HOME/.pi/agent" ]] && chk "pi extension calls $BIN" "grep -qF '$BIN' $HOME/.pi/agent/extensions/onetree.ts"
   [[ -d "$HOME/.dsh" ]] && chk "rules block in ~/.dsh/AGENTS.md" "grep -qF '$START' $HOME/.dsh/AGENTS.md"
-  [[ -d "$HOME/.copilot" ]] && chk "Copilot hooks point at $BIN" "grep -q '$BIN guard' $COPILOT_HOOKS && grep -q '$BIN session' $COPILOT_HOOKS"
+  [[ -d "$HOME/.copilot" ]] && chk "Copilot hooks point at $BIN, under Copilot's own event names (if not: onetree install)" "jq -e --arg b '$BIN' '.hooks | .preToolUse[0].command == \$b + \" guard\" and .sessionStart[0].command == \$b + \" session\"' '$COPILOT_HOOKS'"
   [[ -d "$HOME/.copilot" ]] && chk "rules block in ~/.copilot/copilot-instructions.md" "grep -qF '$START' $HOME/.copilot/copilot-instructions.md"
   [[ -d "$HOME/.dsh" ]] && chk "dsh plugin calls $BIN and ~/.dsh/cordis.patch.yml loads it" "grep -qF '$BIN' $HOME/.dsh/onetree-plugin.mjs && grep -qF '$YSTART' $HOME/.dsh/cordis.patch.yml"
   chk "shell wrappers sourced" "grep -q onetree-agents.sh $HOME/.zshrc"
@@ -4647,9 +4649,33 @@ _patch_guard() {
   done < <(_patch_paths "$text")
   fp=
 }
+# Copilot's preToolUse json -> the payload the guard reads, its tools named as Claude's; fails on a call it cannot read.
+# toolArgs is an object or its JSON text, for apply_patch maybe the bare patch. A PascalCase hook's payload (a chat
+# started before a reinstall) already has that shape
+copilot_call() {
+  jq -cse 'def need(f): if (f | type) == "string" and (f | length) > 0 then . else error("unreadable") end;
+    if length == 1 and (.[0] | type) == "object" then .[0] else error("unreadable") end
+    | if has("tool_name") then need(.tool_name) else
+        need(.toolName) | .toolName as $t
+        | (.toolArgs | if type == "string" then (. as $s | try fromjson catch $s) else . end) as $a
+        | {agent: "copilot", session_id: .sessionId, cwd} +
+          (if $t == "bash" or $t == "powershell" then $a | need(.command) | {tool_name: "Bash", tool_input: .}
+          elif $t == "str_replace_editor" and ($a | .command) == "view" then {tool_name: "Read", tool_input: $a}
+          elif $t == "create" or $t == "edit" or $t == "str_replace_editor" then
+            $a | need(.path) | {tool_name: (if $t == "create" then "Write" else "Edit" end), tool_input: {file_path: .path}}
+          elif $t == "apply_patch" then [$a | .. | strings] | join("\n") | need(.) | {tool_name: $t, tool_input: .}
+          else {tool_name: $t, tool_input: $a} end)
+      end' 2>/dev/null
+}
 cmd_guard() {
   local j tool cwd scwd fp cmd r p out why sid agent aid pd d tagged np k pt
   j=$(cat) || exit 0
+  # a Copilot call onetree cannot read is refused; other agents' bad JSON passes, below
+  if [[ -n "${COPILOT_HOOK_DIR:-}" || ( "$j" == *'"toolName"'* && "$j" != *'"tool_name"'* ) ]] && ! j=$(copilot_call <<<"$j"); then
+    agent=copilot; log_event guard decision=block "rule=unreadable call" agent=copilot "cwd=$PWD"
+    echo "onetree guard (unreadable call): onetree could not read this Copilot tool call, so it is refused. Do not look for another way to do it; tell the user, who can run \`onetree doctor\` and \`onetree update\`." | refuse
+    exit 2
+  fi
   { IFS= read -r -d '' tool; IFS= read -r -d '' cwd; IFS= read -r -d '' sid; IFS= read -r -d '' agent; IFS= read -r -d '' cmd; IFS= read -r -d '' d; IFS= read -r -d '' aid; } \
     < <(jq -j '[.tool_name, .cwd, .session_id, '"$AGENT_JQ"', (.tool_input.command? // .tool_input.cmd? // null), (.tool_input.workdir? // null), .agent_id] | map((. // "" | tostring) + "\u0000") | add' <<<"$j" 2>/dev/null) || true
   [[ -n "$tool" ]] || exit 0   # one jq start per call, every field at once; bad JSON still passes (a string tool_input is read)

@@ -241,8 +241,9 @@ Every event carries `ts` (UTC), `t` (epoch seconds, what `--since` compares),
 `agent` is the payload's own `agent` field (the pi extension and the dsh
 plugin set it), else `claude`, `codex`, `pi` or `dsh` from where the hook
 payload's transcript lives, else `copilot` when Copilot's runtime ran the hook
-(`COPILOT_HOOK_DIR` is set), else `unknown`. `session` is the
-hook payload's `session_id` when present. Allowed calls are not recorded.
+(`COPILOT_HOOK_DIR` is set, or the payload has Copilot's fields), else
+`unknown`. `session` is the hook payload's `session_id` (Copilot's
+`sessionId`) when present. Allowed calls are not recorded.
 
 ```
 onetree events                       the last 100, oldest first, one line each

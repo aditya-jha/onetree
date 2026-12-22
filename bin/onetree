@@ -100,6 +100,7 @@ GC_RESULT=$HOME/.local/state/onetree/gc-status.json
 GC_LOG=$HOME/.local/state/onetree/gc.log
 GC_LOCK=$HOME/.local/state/onetree/gc.lock
 SESSIONS=${ONETREE_SESSIONS:-$HOME/.local/state/onetree/sessions}   # one <pid>.json per live agent session, written by the SessionStart hook
+DESKTOP_SESSIONS=${ONETREE_DESKTOP_SESSIONS:-$HOME/Library/Application Support/Claude/claude-code-sessions}   # the Claude desktop app's session records (read only)
 ONETREE_CMD=${1:-}
 
 die() { printf 'onetree: %s\n' "$*" >&2; exit 1; }
@@ -1917,7 +1918,7 @@ each_main() {
 # takes a clean detached checkout whose HEAD is on a remote ref (or a fetched PR head) whatever its age or PR state,
 # since it holds nothing of its own
 remove_one() {
-  local main=$1 path=$2 force=${3:-0} dry=${4:-0} explicit=${5:-0} line branch dirty unpushed pr prhead lock live head int merged=0 ghmerged=0 review=0 closed=0 onremote=0 rev="" label age stale source
+  local main=$1 path=$2 force=${3:-0} dry=${4:-0} explicit=${5:-0} line branch dirty unpushed pr prhead lock live head int merged=0 ghmerged=0 review=0 closed=0 onremote=0 inint=0 rev="" label age stale source
   line=$(status_line "$main" "$path"); IFS=$'\t' read -r _ branch dirty unpushed pr prhead lock live <<<"$line"
   head=$(git -C "$path" rev-parse HEAD); int=$(integration "$main"); stale=$(( $(cfg stale "$main" 24) * 3600 )); remotes_resolve "$main"
   if [[ "$branch" == "(detached)" ]] && is_review "$path"; then rev=$(review_branch_of "$path"); review=1; fi
@@ -1936,7 +1937,7 @@ remove_one() {
     fi
   fi
   # the base's copy: a fork's integration branch may lag
-  git -C "$path" merge-base --is-ancestor HEAD "$RB/$int" 2>/dev/null && merged=1
+  git -C "$path" merge-base --is-ancestor HEAD "$RB/$int" 2>/dev/null && { merged=1; inint=1; }
   [[ "$branch" == "(detached)" ]] && git -C "$path" for-each-ref --contains HEAD --format=x refs/remotes refs/onetree/pr 2>/dev/null | grep -q . && merged=1
   # still at the head it was made from, or on a remote: nothing here to lose, even after a squash merge deleted the
   # branch. A commit made here keeps it below.
@@ -1961,15 +1962,17 @@ remove_one() {
     if [[ $explicit == 1 && "$branch" == "(detached)" && "$unpushed" == 0 ]]; then onremote=1
     else
     [[ "$pr" == OPEN ]]     && { gc_out keep pr-open "PR open ($label)"; return 1; }
-    # before the age check, or a merged PR reads as "no merged PR"
-    [[ "$pr" == MERGED && $ghmerged == 0 ]] && { gc_out keep after-merge "commits after the merged PR head ($label)"; return 1; }
+    # before the age check, or a merged PR reads as "no merged PR"; a head already in integration (synced after the
+    # merge) holds nothing of its own, so the age check decides
+    [[ "$pr" == MERGED && $ghmerged == 0 && $inint == 0 ]] && { gc_out keep after-merge "commits after the merged PR head ($label)"; return 1; }
     if [[ $ghmerged == 0 ]]; then age=$(( $(date +%s) - $(mtime "$path/.git") )); [[ $age -lt $stale ]] && { gc_out keep young "no merged PR and younger than $((stale/3600))h"; return 1; }; fi
     # CLOSED: the PR was abandoned. If every commit is already on origin, this checkout is a copy of that abandoned
     # branch — after the stale window, drop it. Unique local commits still keep it as not-merged. Review checkouts
     # already go via $review.
     [[ $review == 0 && "$pr" == CLOSED && "$unpushed" == 0 ]] && closed=1
     [[ $merged == 1 || $closed == 1 ]]      || { gc_out keep not-merged "$label not merged (pr=$pr, unpushed=$unpushed)"; return 1; }
-    [[ $ghmerged == 1 || $review == 1 || "$unpushed" == 0 ]] || { gc_out keep unpushed "$unpushed unpushed commit(s)"; return 1; }
+    # in integration: every commit is on the base, whatever a stale pushed branch lacks
+    [[ $ghmerged == 1 || $review == 1 || $inint == 1 || "$unpushed" == 0 ]] || { gc_out keep unpushed "$unpushed unpushed commit(s)"; return 1; }
     fi
   fi
   local how='in-integration'; [[ $ghmerged == 1 ]] && how='pr-merged'; [[ $onremote == 1 ]] && how='on-remote'; [[ $review == 1 ]] && how='review'; [[ $closed == 1 ]] && how='pr-closed'; [[ $force == 1 ]] && how='forced'
@@ -2846,6 +2849,7 @@ cmd_session() {
 session_text() {
   local j=$1 main r t reg=no
   [[ -z "$j" ]] || record_session "$j"
+  desktop_orphans_hint "$j"
   main=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { session_noninteractive || true; exit 0; }; main=$(real "$(dirname "$main")")
   while IFS= read -r r; do [[ -n "$r" ]] || continue; [[ "$(real "$r")" == "$main" ]] && reg=yes; done < <(repos_all)
   if production "$main"; then
@@ -2886,6 +2890,57 @@ session_text() {
     session_behind "$main" "$cwd" 2>/dev/null || true
   fi
   exit 0
+}
+
+# The Claude desktop sidebar groups sessions by the folder each started in, and change_directory makes that the worktree
+# (checked against the app 2026-12-14). Once gc removes the worktree, its session is a dead project in the sidebar, and
+# only the app can archive it: onetree reads the app's records, never writes them. The records run to ~100 MB, too much
+# to read at every session start, so a background scan keeps "$CACHE/desktop-orphans" at most an hour old and the hook
+# re-reads only the records it lists. The app archives only the signed-in account's sessions, and keeps each account's
+# records apart (<account>/<org>/), so a session is told only of its own account's: the rest wait for a session there.
+# scan <records dir> -> "<session id>\t<folder>\t<record>" for each unarchived session whose folder onetree removed over an
+# hour ago, is still gone, and that has been idle as long
+desktop_orphans_scan() {
+  [[ -d "$1" && -f "$EVENTS" ]] || return 0
+  local now gone id dir f; now=$(date +%s)
+  gone=$(grep '"action":"remove"' "$EVENTS" 2>/dev/null | jq -c --argjson now "$now" 'select(.kind == "gc" and .t < $now - 3600) | .path' 2>/dev/null | jq -cs 'unique' 2>/dev/null) || return 0
+  [[ -n "$gone" && "$gone" != "[]" ]] || return 0
+  find "$1" -name 'local_*.json' -type f -print0 2>/dev/null \
+    | xargs -0 jq -r --argjson gone "$gone" --argjson now "$now" --arg self "${CLAUDE_CODE_SESSION_ID:-}" '
+        (.originCwd // "" | if . == "" then null else . end) as $o
+        | select(.isArchived != true and $o != null and (.cliSessionId // "") != $self
+                 and (.lastActivityAt // 0) < ($now - 3600) * 1000
+                 and any($gone[]; . as $g | $o == $g or ($o | startswith($g + "/"))))
+        | [.sessionId, $o, input_filename] | @tsv' 2>/dev/null \
+    | while IFS=$'\t' read -r id dir f; do [[ -n "$id" && ! -e "$dir" ]] && printf '%s\t%s\t%s\n' "$id" "$dir" "$f"; done
+  return 0
+}
+# the starting session's account's cached list, refreshed in the background when over an hour old, less what was
+# archived since -> "<id>\t<folder>". The app gives its sessions their account and org; without both, nothing is listed
+desktop_orphans() {
+  local acct=${CLAUDE_CODE_ACCOUNT_UUID:-} org=${CLAUDE_CODE_ORGANIZATION_UUID:-}
+  [[ "$acct" =~ ^[A-Za-z0-9-]+$ && "$org" =~ ^[A-Za-z0-9-]+$ && -d "$DESKTOP_SESSIONS/$acct/$org" ]] || return 0
+  local c="$CACHE/desktop-orphans-$acct-$org" id dir f
+  if [[ ! -f "$c" ]] || (( $(date +%s) - $(mtime "$c") > 3600 )); then
+    mkdir -p "$CACHE" 2>/dev/null && touch "$c" 2>/dev/null   # one refresh at a time
+    ( desktop_orphans_scan "$DESKTOP_SESSIONS/$acct/$org" > "$c.$$" && mv -f "$c.$$" "$c" || rm -f "$c.$$" ) </dev/null >/dev/null 2>&1 &
+  fi
+  [[ -f "$c" ]] || return 0
+  local files=()
+  while IFS=$'\t' read -r id dir f; do [[ -n "$id" && ! -e "$dir" && -f "$f" ]] && files+=("$f"); done < "$c"
+  (( ${#files[@]} )) || return 0
+  jq -r --argjson now "$(date +%s)" --arg self "${CLAUDE_CODE_SESSION_ID:-}" --arg host "${CLAUDE_CODE_HOST_SESSION_ID:-}" \
+    'select(.isArchived != true and (.cliSessionId // "") != $self and .sessionId != $host and (.lastActivityAt // 0) < ($now - 3600) * 1000)
+     | [.sessionId, .originCwd] | @tsv' "${files[@]}" 2>/dev/null || true
+  return 0
+}
+desktop_orphans_hint() {
+  [[ "$(host_of)" == claude-app && "$(jq -r '.source // empty' <<<"$1" 2>/dev/null)" != compact ]] || return 0
+  session_noninteractive && return 0
+  local list n; list=$(desktop_orphans | awk 'NR <= 20'); [[ -n "$list" ]] || return 0
+  n=$(printf '%s\n' "$list" | wc -l | tr -d ' ')
+  printf 'onetree: %s Claude desktop session(s) started in a worktree that onetree has since removed, so each shows as a dead project in the sidebar. If the user has given a standing OK for this, archive each with the app'"'"'s `archive_session` tool and say in one line how many; otherwise ask them once. Session (folder): %s\n' \
+    "$n" "$(printf '%s\n' "$list" | awk -F'\t' '{printf "%s%s (%s)", (NR > 1 ? ", " : ""), $1, $2}')"
 }
 
 # ---- install: everything onetree needs on a machine, idempotent

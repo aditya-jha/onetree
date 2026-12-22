@@ -153,13 +153,13 @@ A worktree row from `gc --json` or a snapshot adds `gc`; a main row adds `park`.
 | `keep` | `keep-file` | a `keep` file differs from the copy in `keepSource` |
 | `keep` | `pr-open` | the PR is open |
 | `keep` | `young` | no merged PR and younger than the stale window |
-| `keep` | `after-merge` | commits after the merged PR head |
+| `keep` | `after-merge` | commits after the merged PR head that are not in the integration branch |
 | `keep` | `not-merged` | not merged and no other reason applies (a CLOSED PR with unpushed commits stays here) |
 | `keep` | `unpushed` | merged by ancestry but with unpushed commits |
 | `keep` | `changed` | git refused `worktree remove`: something wrote into it after the checks above |
 | `would-remove` / `remove` | `pr-merged` | the PR merged at this head |
 | `would-remove` / `remove` | `pr-closed` | the PR was closed, every commit is already on the push remote, past the stale window |
-| `would-remove` / `remove` | `in-integration` | no merged PR, but HEAD is inside the integration branch |
+| `would-remove` / `remove` | `in-integration` | HEAD is inside the integration branch, past the stale window (also after a merged PR when the checkout was synced with the integration branch since) |
 | `would-remove` / `remove` | `review` | a `onetree review` checkout, past the stale window or with its PR resolved (see Review checkouts) |
 | `remove` | `on-remote` | `onetree rm` of a clean detached checkout whose `HEAD` is on a remote ref or a fetched PR head, whatever its age or PR state |
 | `remove` | `forced` | `onetree rm --force` |

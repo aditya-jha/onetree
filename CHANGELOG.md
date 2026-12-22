@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- In the Claude desktop app, a session that moved into a worktree with
+  `change_directory` stayed in the sidebar as a project of its own after gc
+  removed that worktree. A new Claude app session is now told about these
+  sessions (idle for an hour, worktree removed by onetree over an hour ago) and
+  archives them with the app's own archive tool, or asks first when the user
+  has not given a standing OK.
+
+- That list took in every Claude account on the Mac, though the app archives
+  only the signed-in account's sessions: another account's leftover came back
+  at each start as "not found". A session now hears only of its own account's,
+  and each account's are cleared from a session in that account.
+
+- gc kept a worktree forever as `after-merge` (commits after the merged PR
+  head) when its PR had merged and the checkout was then synced with the
+  integration branch, though every commit was already there. Such a worktree
+  now goes as `in-integration` after the stale window, also when the pushed PR
+  branch still exists on the remote. A commit of its own after the merge still
+  keeps it.
+
 - A repo registered inside a worktree, such as an agent's test fixture in a
   scratch folder, stayed in the registry after gc removed that worktree, and
   every later `gc --all` failed on it with `gc cannot inspect`. Removing a

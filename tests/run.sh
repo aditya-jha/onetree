@@ -469,6 +469,7 @@ for a in "$@"; do
 done
 case "$branch" in
   feature/closed-a|feature/closed-b|feature/closed-c) echo "CLOSED deadbeef" ;;
+  feature/synced-a|feature/synced-b) cat "$HOME/${branch#feature/}.pr" ;;
 esac
 exit 0
 GH
@@ -495,6 +496,22 @@ gc=$($ONETREE gc --json --fresh "$MAIN")
 eq "gc: removes the pushed CLOSED worktree and its local branch, keeps the origin branch and the worktrees holding unique commits, records pr-closed" \
   "$(jq -c 'map(select(.slug == "closed-a"))[0].gc | [.action, .code]' <<<"$gc") $([[ -d "$ca" ]] && echo dir || echo nodir) $(git -C "$MAIN" show-ref -q --verify refs/heads/feature/closed-a && echo branch || echo nobranch) $(git -C "$TMP/origin.git" show-ref -q --verify refs/heads/feature/closed-a && echo origin-kept) $([[ -d "$cb" && -d "$cc" ]] && echo others-kept) $($ONETREE events --json --kind gc | jq '[.[] | select(.code == "pr-closed")] | length')" \
   '["remove","pr-closed"] nodir nobranch origin-kept others-kept 1'
+
+# ---- MERGED, then the checkout moved past the PR head: synced with main it holds nothing of its own and goes; a
+# commit of its own made after the merge keeps it as after-merge
+for s in synced-a synced-b; do
+  p=$($ONETREE new "$s" "$MAIN")
+  ( cd "$p" && echo "$s" > "$s.txt" && git add "$s.txt" && git commit -qm "$s" && git push -q -u origin "feature/$s" )
+  echo "MERGED $(git -C "$p" rev-parse HEAD)" > "$TMP/$s.pr"
+  ( cd "$MAIN" && git fetch -q origin && git merge -q --no-ff -m "merge $s" "origin/feature/$s" && git push -q origin main )
+done
+( cd "$MAIN" && git commit -q --allow-empty -m "after the merges" && git push -q origin main )
+sa=$TMP/worktrees/main/synced-a; sb=$TMP/worktrees/main/synced-b
+( cd "$sa" && git pull -q --ff-only origin main )
+git -C "$sb" commit -q --allow-empty -m "own work after the merge"
+json_is "gc: a merged checkout synced past its PR head with main would go; one with its own commit after the merge is kept as after-merge" "$($ONETREE gc --dry-run --json --fresh "$MAIN")" \
+  '(map(select(.slug == "synced-a"))[0] | .gc.action == "would-remove" and .gc.code == "in-integration")
+   and (map(select(.slug == "synced-b"))[0] | .gc.action == "keep" and .gc.code == "after-merge")'
 
 # ==== part 2
 # ---- command-position parser: classify the command word, not a regex over the line
@@ -1158,6 +1175,34 @@ eq "hook-create: an unregistered repo gets Claude's plain worktree on claude/<na
 git -C "$UN" worktree add -q --detach "$UN/.claude/worktrees/det" origin/main
 jq -nc --arg p "$UN/.claude/worktrees/det" '{worktree_path: $p}' | $ONETREE hook-remove >/dev/null 2>&1 || true
 eq "hook-remove: Claude asked, so a clean detached worktree at a remote ref goes at once, as onetree rm takes it" "$([[ -d "$UN/.claude/worktrees/det" ]] && echo kept || echo gone)" "gone"
+
+# ---- Claude desktop: a session moved into a worktree by change_directory stays a sidebar project after gc removes the
+# worktree. The session-start hint lists those for Claude to archive. One record per case: only the listed ids may appear
+DS=$TMP/desktop/acct/org; mkdir -p "$DS" "$TMP/back"; DEV=$TMP/desktop-events.jsonl; now=$(date +%s)
+for p in "$TMP/gone" "$TMP/back" "$TMP/gone-too"; do jq -nc --arg p "$p" --argjson t $((now - 7200)) '{kind: "gc", action: "remove", t: $t, path: $p}'; done > "$DEV"
+jq -nc --arg p "$TMP/gone-new" --argjson t $((now - 60)) '{kind: "gc", action: "remove", t: $t, path: $p}' >> "$DEV"
+rec() { mkdir -p "${5:-$DS}"; jq -nc --arg id "local_$1" --arg o "$2" --argjson a "$3" --argjson at "$4" --arg cli "cli-$1" '{sessionId: $id, cliSessionId: $cli, originCwd: $o, cwd: $o, isArchived: $a, lastActivityAt: $at}' > "${5:-$DS}/local_$1.json"; }
+old=$(( (now - 7200) * 1000 ))
+rec idle "$TMP/gone" false $old            # listed: onetree removed its folder, idle for over an hour
+rec sub "$TMP/gone/pkg" false $old         # listed: it started in a subfolder of that worktree
+rec archived "$TMP/gone" true $old         # already archived
+rec recent "$TMP/gone" false $((now * 1000))   # in use within the hour
+rec self "$TMP/gone-too" false $old        # the session that is starting
+rec stranger "$TMP/vanished" false $old    # its folder is gone, but onetree never removed it
+rec back "$TMP/back" false $old            # removed, then made again
+rec fresh "$TMP/gone-new" false $old       # removed under an hour ago
+rec host "$TMP/gone" false $old            # the starting session, by the app's id for it
+rec elsewhere "$TMP/gone" false $old "$TMP/desktop/other/org2"   # another account's: only a session of that account can archive it
+dhint() { env ONETREE_DESKTOP_SESSIONS="$TMP/desktop" ONETREE_EVENTS="$DEV" ONETREE_CACHE="$TMP/desktop-cache" CLAUDE_CODE_SESSION_ID=cli-self \
+  CLAUDE_CODE_HOST_SESSION_ID=local_host CLAUDE_CODE_ACCOUNT_UUID="${3-acct}" CLAUDE_CODE_ORGANIZATION_UUID="${4-org}" \
+  CLAUDE_CODE_SESSION_ATTENDED="${2:-1}" ONETREE_HOST="$1" $ONETREE session </dev/null 2>/dev/null; }
+dlisted() { dhint "$@" | grep 'Claude desktop session' | grep -o 'local_[a-z]*' | LC_ALL=C sort | paste -sd ' ' -; }
+dhint claude-app >/dev/null; dhint claude-app 1 other org2 >/dev/null; dhint claude-app 1 '' '' >/dev/null   # a first start only begins its account's background scan
+for _ in $(seq 50); do [[ -s "$TMP/desktop-cache/desktop-orphans-acct-org" && -s "$TMP/desktop-cache/desktop-orphans-other-org2" ]] && break; sleep 0.1; done
+eq "desktop orphans: a Claude app session lists exactly its own account's idle, unarchived sessions in a folder onetree removed over an hour ago" \
+  "$(dlisted claude-app) | $(dlisted claude-app 1 other org2)" "local_idle local_sub | local_elsewhere"
+eq "desktop orphans: other hosts, unattended runs, a session the app gave no account, and a record archived since the scan get no hint" \
+  "$(dhint claude-cli | grep -c 'Claude desktop session') $(dhint claude-app 0 | grep -c 'Claude desktop session') $(dhint claude-app 1 '' '' | grep -c 'Claude desktop session') $(rec sub "$TMP/gone/pkg" true $old; dlisted claude-app)" "0 0 0 local_idle"
 
 # ---- pi and dsh: their sessions cannot change folder, so the pi extension carries a session's commands into the worktree it made, and
 # the dsh plugin guards each call and gives a session announced in a main checkout its worktree and working directory. Both run in fake hosts under node (tests/agents.mjs), calling onetree as installed

@@ -2,12 +2,7 @@
 
 ## Unreleased
 
-- The Copilot hooks use Copilot's own format (`preToolUse`, `sessionStart`)
-  instead of the Claude-named events, which VS Code now warns are deprecated.
-  The guard blocks the same things, and refuses a Copilot call it cannot read.
-  Run `onetree install` (or `onetree update`) to replace
-  `~/.copilot/hooks/onetree.json`, then start a new chat; `onetree doctor`
-  fails while the file is in the old format.
+## 1.4.0 (2026-12-22)
 
 - In the Claude desktop app, a session that moved into a worktree with
   `change_directory` stayed in the sidebar as a project of its own after gc
@@ -40,7 +35,8 @@
   `~/.copilot/hooks/onetree.json`, which runs the guard before each tool call
   and the session notice at the start of a chat, and puts the rules block in
   `~/.copilot/copilot-instructions.md`; `uninstall` removes both and `doctor`
-  checks them. The guard answers with Copilot's deny JSON.
+  checks them. The hooks use Copilot's own format (`preToolUse`,
+  `sessionStart`), and the guard refuses a Copilot call it cannot read.
 
 - In a mirror with `onetree.lockIgnored` and no writable entries, the guard
   ended with exit 1 and no message, which Claude treats as a non-blocking error

@@ -614,6 +614,8 @@ Claude Code snapshots a shell's functions for its agents but drops variables
 and names starting with one underscore. The agents' wrappers are defined with
 the `function` keyword, so an alias of the same name sourced before them
 (`alias codex='codex --search'`) keeps working and calls the wrapper.
+An alias to a path (`alias claude="$HOME/.claude/local/claude"`) does not: it
+starts that agent without onetree, and `onetree doctor` does not see it.
 
 `onetree launch [--task <slug>] <agent> [args…]` is what anything else that
 starts agents (fish, a script, a process supervisor) calls. In a guarded mirror

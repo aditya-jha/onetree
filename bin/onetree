@@ -751,6 +751,16 @@ ensure_registered() {  # main
   printf 'onetree: registered %s (guard off, integration %s; change with `onetree init`)\n' "$m" "$(integration "$m")" >&2
   refresh_guarded
 }
+# main — new, carry and review make worktrees only of a repo the user onboarded: only init registers one (#79). A
+# production checkout is refused even when it is registered, an invalid state
+require_registered() {
+  local m=$1 dev
+  if production "$m"; then
+    dev=$(dev_clone "$m")
+    die "$m is marked as a production checkout (onetree.production=true), so no worktree is made from it. Work in ${dev:-a separate development clone} instead"
+  fi
+  is_registered "$m" || die "$m is not registered with onetree, so no worktree was made. An agent asks the user first, then runs \`onetree init --guard\` (the main checkout becomes a read-only mirror) or \`onetree init --no-guard\` (registered for gc only) there; if the user would rather not, work in the checkout directly"
+}
 
 # the base repo, where PRs are opened and merged; empty, never a failure, for a repo without that remote
 gh_slug() { remotes_resolve "$1"; remote_slug "$1" "$RB"; }
@@ -1562,7 +1572,7 @@ can_write() {
 new_unwritable() {
   local m=$1 p; p="$(root_of "$m")/$(basename "$m")/$2"
   can_write "$m/.git" || { printf '%s\n' "$m/.git"; return 0; }
-  if ! is_registered "$m" || refresh_guarded --check; then can_write "$(dirname "$CFG")" || { printf '%s\n' "$CFG"; return 0; }; fi
+  if refresh_guarded --check; then can_write "$(dirname "$CFG")" || { printf '%s\n' "$CFG"; return 0; }; fi
   [[ -d "$p" ]] || can_write "$(dirname "$p")" || { printf '%s\n' "$(dirname "$p")"; return 0; }
   return 1
 }
@@ -1578,6 +1588,7 @@ cmd_new() {
   # before anything with side effects: `new --help` once made a worktree
   local slug=${1:?slug}; [[ "$slug" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "slug: letters, digits, . _ - only, starting with a letter or digit"
   local main; main=$(main_of "${2:-}"); local repo; repo=$(basename "$main")
+  require_registered "$main"
   # a sandboxed agent (Codex under workspace-write, dsh) may write only the folders it was started with: say so, before
   # git dies on a lock file (#15) or after git has made half a worktree (#24)
   local nw; if nw=$(new_unwritable "$main" "$slug"); then
@@ -1586,7 +1597,7 @@ cmd_new() {
       *) die "cannot write $nw, so no worktree can be made from here. A sandboxed agent session writes only the worktree it started in; ask the user to start a session for this task: cd $(shq "$main") && onetree launch --task $slug <agent>" ;;
     esac
   fi
-  ensure_registered "$main"; refresh_guarded
+  refresh_guarded
   [[ "$ONETREE_CMD" == new ]] && maybe_opportunistic_gc new
   local int; int=$(integration "$main"); local branch; branch="$(prefix_of "$main")$slug"; local root; root=$(root_of "$main"); local path="$root/$repo/$slug"
   # carry: a new branch at that commit, never a resumed one, so the carried changes apply as they were made
@@ -1707,7 +1718,7 @@ carry_restore() {  # main untracked-list — main back to HEAD: tracked paths re
 }
 cmd_carry() {  # carry <slug> [repo] [--untracked]
   local u=0 args=() a; for a in "$@"; do case "$a" in --untracked) u=1 ;; -*) die "carry: unknown option $a" ;; *) args+=("$a") ;; esac; done
-  local slug=${args[0]:?slug}; local main; main=$(main_of "${args[1]:-}"); ensure_registered "$main"
+  local slug=${args[0]:?slug}; local main; main=$(main_of "${args[1]:-}"); require_registered "$main"
   carry_run "$main" "$slug" "$u" || exit 1
 }
 
@@ -1721,7 +1732,7 @@ review_move() {  # path ref — an existing review checkout to the new head; an 
   local err; err=$(git -C "$1" checkout -q --detach --no-overwrite-ignore "$2" 2>&1) || die "could not move $1 to $2: $(git_refusal "$err")"
 }
 cmd_review() {  # review <branch>|<PR> [repo] — a clean, detached checkout of <base>/<branch>, else <push>/<branch>, or of PR <n>, for a read-only reviewer
-  local branch=${1:?branch or PR number}; local main; main=$(main_of "${2:-}"); local repo; repo=$(basename "$main"); ensure_registered "$main"
+  local branch=${1:?branch or PR number}; local main; main=$(main_of "${2:-}"); local repo; repo=$(basename "$main"); require_registered "$main"
   local root; root=$(root_of "$main"); local slug="review-${branch//\//-}"; local path="$root/$repo/$slug" src
   remotes_resolve "$main"
   if [[ "$branch" =~ ^(pr:|#)?([0-9]+)$ ]]; then review_pr "$main" "${BASH_REMATCH[2]}"; return; fi

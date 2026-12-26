@@ -25,6 +25,8 @@ Settings resolve in this order, first hit wins:
 
 `onetree repos` lists the registered repos; `onetree info [repo]` prints the
 effective settings for one and `--json` says which layer each came from.
+Only `onetree init` registers a repo. `onetree new`, `carry` and `review`
+refuse one that isn't registered, name the two `init` commands and make nothing.
 `onetree version` (or `--version`) prints `onetree 1.0.0`, plus `(dev <short sha>)`
 when run from a git clone that is not at a release tag.
 
@@ -112,6 +114,8 @@ never from a committed `.onetree` or the global file. With the marker:
   checkout, and is pointed to `devClone`; a non-interactive session hears
   nothing;
 - `onetree init` refuses the checkout until you remove the marker;
+- `onetree new`, `carry` and `review` refuse it, registered or not, and name
+  `devClone`;
 - `gc` and `park` skip it, and `onetree info` and `onetree doctor` report a
   marker left on a registered checkout;
 - an agent can't change or remove the marker: `git config` writes to
@@ -755,7 +759,7 @@ explicit `onetree rm`, or Claude's WorktreeRemove hook
 (`onetree hook-remove`), still removes one.
 
 A repo registered inside a worktree (an agent's test fixture in a scratch
-folder, registered by a `new` run in it) goes out of the registry when gc or
+folder, registered by an `init` run in it) goes out of the registry when gc or
 `rm` removes that worktree. `onetree unregister <path>` drops an entry whose
 folder is already gone.
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `onetree new`, `carry` and `review` registered a repo nobody had onboarded,
+  even a checkout marked `onetree.production` (#79). They now refuse both and
+  make nothing. For a repo that is not registered they name the two `onetree
+  init` commands; for a production checkout, its `devClone`. Only `onetree
+  init` registers a repo. **If you relied on `onetree new` to register a repo,
+  run `onetree init --no-guard` in it once.**
+
 - The rules `onetree install` writes into each agent's instructions are 27%
   shorter (6,469 characters to 4,708). `onetree update` or `onetree install`
   puts the new text in place.

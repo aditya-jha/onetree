@@ -129,6 +129,18 @@ printf '%s\n' '#!/bin/sh' 'echo "codex exec --skip-git-repo-check task"' > "$TMP
 eq "production: codex exec ancestry is silent" "$(cd "$PROD" && printf '{"session_id":"prod-x","transcript_path":null,"cwd":"%s"}' "$PROD" | PATH="$TMP/fakeps:$PATH" ONETREE_SESSION_PID=424242 $ONETREE session)" ""
 st=0; prod_init=$($ONETREE init --no-guard "$PROD" 2>&1) || st=$?
 eq "production: init refuses before registry mutation, so gc and park cannot see the checkout" "$st $(grep -cF 'marked as a production checkout' <<<"$prod_init") $(grep -cF "$PROD" <<<"$($ONETREE repos)")" "1 1 0"
+# only init registers a repo: new, carry and review refuse one the user has not onboarded, and production always (#79)
+git clone -q origin.git not-onboarded 2>/dev/null; unasked=""; cfg_before=$(cat "$ONETREE_CONFIG")
+refuses() {  # repo ERE — new, carry and review each fail with it, make no worktree and leave the registry alone
+  local c out st
+  for c in "new z" "carry z" "review main"; do
+    st=0; out=$($ONETREE $c "$1" 2>&1) || st=$?
+    [[ $st != 0 ]] && grep -qE -- "$2" <<<"$out" && [[ "$(git -C "$1" worktree list | wc -l | tr -d ' ')" == 1 && "$(cat "$ONETREE_CONFIG")" == "$cfg_before" ]] || unasked+=" [$c ${1##*/}: $st $out]"
+  done
+}
+refuses "$TMP/not-onboarded" 'not registered.*onetree init --guard.*onetree init --no-guard'
+refuses "$PROD" "production checkout.*Work in $DEV instead"
+eq "new, carry, review: a repo that is not onboarded and a production checkout are refused, with no worktree made and nothing registered" "$unasked" ""
 has_all "production: the global rules explicitly forbid onboarding a production checkout" "$($ONETREE rules)" '^- \*\*`production yes`:' 'Never offer to onboard it'
 
 # Marking an already registered checkout is an invalid operator state. Production still wins over cleanup.
@@ -137,6 +149,7 @@ json_is "production: info --json flags a marker accidentally set on a registered
   '.registered == true and .production == true and .productionConflict == true'
 has_all "production: text info warns that a registered production checkout must be unregistered" "$($ONETREE info "$MAIN" 2>&1)" \
   '^productionConflict +yes$' 'still registered.*onetree unregister'
+has "production: new refuses a registered checkout that is marked production" "$($ONETREE new z "$MAIN" 2>&1 || true)" 'is marked as a production checkout'
 json_is "production: doctor fails the registered-plus-production conflict explicitly" "$(doctor_json)" \
   '[.checks[] | select(.name | contains("registered repo '"$MAIN"' is not marked production"))] == [{"name":"registered repo '"$MAIN"' is not marked production (unregister it first)","ok":false}]'
 eq "production: gc and park skip a marked checkout even if stale registration remains" \
@@ -1104,13 +1117,13 @@ eq "new: where the main's .git cannot be written (a sandboxed agent session) it 
 # a sandbox refuses writes the mode bits allow, so new tries each place it writes before git does anything (#24): the
 # folder the worktree goes in, and the global config, which it writes only when the guarded list changes
 mkdir -p "$TMP/rocfg"; cp "$ONETREE_CONFIG" "$TMP/rocfg/config"; chmod a-w "$TMP/rocfg/config" "$TMP/rocfg"
-git clone -q origin.git ro-unreg 2>/dev/null
+cp "$TMP/rocfg/config" "$TMP/rocfg-stale"; git config -f "$TMP/rocfg-stale" --unset-all onetree.guarded   # its guarded list must be written again
 ro_new() { { ONETREE_CONFIG=$TMP/rocfg/config "$@" >/dev/null; } 2>&1 && echo made || true; }
 chmod u-w "$TMP/cw-worktrees/cw-main"
 nr=$(ro_new $ONETREE new sb-root "$CW"); nd=$(DSH_SESSION_ID=s-dsh-sb ro_new $ONETREE new sb-root "$CW")
 chmod u+w "$TMP/cw-worktrees/cw-main"
-nc=$(ro_new $ONETREE new sb-cfg "$CW"); nu=$(ro_new $ONETREE new sb-unreg "$TMP/ro-unreg")
-chmod u+w "$TMP/rocfg" "$TMP/rocfg/config"
+nc=$(ro_new $ONETREE new sb-cfg "$CW"); chmod u+w "$TMP/rocfg" "$TMP/rocfg/config"
+cat "$TMP/rocfg-stale" > "$TMP/rocfg/config"; chmod a-w "$TMP/rocfg/config" "$TMP/rocfg"; nu=$(ro_new $ONETREE new sb-stale "$CW"); chmod u+w "$TMP/rocfg" "$TMP/rocfg/config"
 eq "new: tries every place it writes first, and names the one it cannot write: the worktree folder (dsh is told to call onetree_new), the global config only when it must change; nothing is made" \
   "$(grep -c "cannot write $TMP/cw-worktrees/cw-main, so no worktree can be made from here" <<<"$nr") $(grep -c "cannot write $TMP/cw-worktrees/cw-main, so no worktree can be made from inside dsh's sandbox\. call the .onetree_new. tool with slug sb-root" <<<"$nd") $(git -C "$CW" show-ref -q --verify refs/heads/feature/sb-root && echo branch || echo no-branch) | $(tail -1 <<<"$nc") $([[ -d "$TMP/cw-worktrees/cw-main/sb-cfg" ]] && echo there) | $(grep -c "cannot write $TMP/rocfg/config" <<<"$nu")" \
   "1 1 no-branch | made there | 1"

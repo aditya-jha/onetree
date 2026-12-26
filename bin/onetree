@@ -1788,7 +1788,7 @@ session_behind() {
     fetch_integration "$main" "$RB" "$int" session && sync_counts && [[ $behind -gt 0 ]] || return 0
   printf 'onetree: This worktree is %s commit(s) behind %s. ' "$behind" "$int"
   if [[ $own -gt 0 ]]; then
-    printf 'It has %s commit(s) of its own. Rebase before pushing.\n' "$own"
+    printf 'It has %s commit(s) of its own. If the branch was never pushed, rebase onto %s; if it was, run `git merge %s` in it, since a rebase would need a force-push.\n' "$own" "$RB/$int" "$RB/$int"
   else
     printf 'Run onetree sync from the worktree to check for a safe fast-forward and see incoming files.\n'
   fi
@@ -1806,7 +1806,7 @@ sync_worktree() {
     lockfile=$(jq -c 'any(.[]; test("\\.(lock|lockb|lockfile)$|(^|/)(package-lock\\.json|npm-shrinkwrap\\.json|pnpm-lock\\.yaml|go\\.sum)$"))' <<<"$changed")
   fi
   if [[ $behind == 0 ]]; then reason="already current"; return 0; fi
-  if [[ $own -gt 0 ]]; then reason="$own commit(s) of your own; rebase before pushing"; return 1; fi
+  if [[ $own -gt 0 ]]; then reason="$own commit(s) of your own; rebase onto $RB/$int if the branch was never pushed, else git merge $RB/$int"; return 1; fi
   gd=$(_git_dir "$path") || { reason="could not locate the worktree Git directory"; return 1; }
   for op in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-apply rebase-merge sequencer; do
     if [[ -e "$gd/$op" ]]; then reason="Git operation in progress ($op)"; return 1; fi
@@ -2795,7 +2795,7 @@ cmd_snippet() {
 # Worktrees in $repo (binding for every agent: Claude, Codex, pi, dsh, Copilot)
 
 $( [[ $g == 1 ]] && printf 'The main checkout `%s` is a read-only mirror: a hook blocks file edits, mutating git and chmod there, and its tracked files are filesystem `a-w` (`EACCES` on save; do not chmod).' "$main" || printf 'The main checkout is `%s`.' "$main" ) All task work happens in one worktree per task under
-\`$root/$repo/<slug>\`, created only by \`onetree\` (\`onetree info\` prints these rules).
+\`$root/$repo/<slug>\`, created only by \`onetree\` (\`onetree snippet\` prints these rules).
 
 - **When a worktree is needed:** before the first action that changes state (file edits, git mutations, running
   scripts, deploys, backfills or database writes, starting servers or test suites). Read-only work can stay in the
@@ -2813,13 +2813,17 @@ $( [[ $g == 1 ]] && printf 'The main checkout `%s` is a read-only mirror: a hook
 - **Codex app worktrees:** the Codex app makes its own worktrees and runs its local environment's setup script (in
   \`.codex/environments\`) in each one; make that script run \`onetree bootstrap "\$CODEX_WORKTREE_PATH"\` so they get
   this repo's gitignored files and dependencies too.
-- **Inside a worktree:** it is yours alone; never touch other worktrees or the main checkout. If the branch is a
-  placeholder (\`${pfx}claude-…\`, \`${pfx}pi-…\`, \`${pfx}codex-…\`, \`${pfx}dsh-…\`) rename it before the first push:
+- **Inside a worktree:** it is yours alone; never touch the main checkout or another session's worktree. Only to
+  continue that session's own task, first run \`onetree new <its slug> $repo\`: that makes it yours too. A separate
+  task gets its own worktree. If the branch is a placeholder (\`${pfx}claude-…\`, \`${pfx}pi-…\`,
+  \`${pfx}codex-…\`, \`${pfx}dsh-…\`) rename it before the first push:
   \`git branch -m ${pfx}<meaningful-slug>\`. If HEAD is detached, \`git switch -c ${pfx}<meaningful-slug>\` first.
-  If a gitignored file or dependencies are missing, run \`onetree bootstrap\`. Run git from inside the worktree
-  (\`cd <path> && git …\`), not through \`-C\` or \`GIT_DIR\` overrides.
-- **Shipping:** $ship Never merge locally, never push to \`$int\`, never force-push.
-  \`git fetch\` before every commit and every push; if the base moved, rebase and re-run the gates.
+  If a gitignored file or dependencies are missing, run \`onetree bootstrap\`. Commit, push, merge and rebase
+  as \`cd <path> && git …\`, not through \`-C\` or \`GIT_DIR\`.
+- **Shipping:** $ship Never push to \`$int\`, never merge into it locally, never force-push.
+  \`git fetch\` before every commit and every push. If the base moved: before the branch's first push, rebase onto
+  \`$RB/$int\`; after that, \`git merge $RB/$int\` into your branch, since a rebase would need a force-push. Then
+  re-run the gates.
 - **Done:** when the PR is merged say "worktree \`<path>\` is done" and stop. \`onetree gc\` runs automatically
   (hourly in scheduled mode, or from eligible attended commands in opportunistic mode) and removes a
   worktree only when it is clean, unlocked, idle, and its PR is merged at the worktree's head (or it holds no
@@ -2865,7 +2869,7 @@ session_text() {
     # opened in another agent session's worktree (the app's + reuses the folder its last session worked in)
     local h b; h=$(host_of); case "$(jq -r '.agent // empty' <<<"$j" 2>/dev/null)" in pi|dsh) h=$(jq -r .agent <<<"$j") ;; esac
     b=$(git -C "$t" symbolic-ref -q --short HEAD 2>/dev/null || echo "(detached)")
-    printf 'onetree: this session starts in %s, the worktree another agent session works in (branch %s). Reading is fine. Before the first edit, git mutation, script, server or test run: for a task of your own, %s, then %s Only if this session continues that session'"'"'s own work (a fork or side chat of it), %s makes the worktree yours too. `onetree info` prints the rules.\n' \
+    printf 'onetree: this session starts in %s, the worktree another agent session works in (branch %s). Reading is fine. Before the first edit, git mutation, script, server or test run: for a task of your own, %s, then %s Only if this session continues that session'"'"'s own work (a fork or side chat of it), %s makes the worktree yours too. `onetree snippet` prints the rules.\n' \
       "$t" "$b" "$(new_step "$h" "<slug>" "$(basename "$main")")" "$(move_hint "$h" "<path>" "$main")" "$(new_step "$h" "$(basename "$t")")"
   elif r=$(guarded_main_of_path "$PWD"); then
     local wr note; wr=$(wr_entries "$r" 2>/dev/null | tr '\n' ' ' || true); wr=${wr% }
@@ -2878,9 +2882,9 @@ session_text() {
     case "$(jq -r '.agent // empty' <<<"$j" 2>/dev/null)" in pi) h=pi ;; dsh) h=dsh; own=$(worktree_at "$(jq -r '.cwd // empty' <<<"$j" 2>/dev/null)" "$r") || own= ;; esac
     if [[ -n "$own" ]]; then
       b=$(git -C "$own" symbolic-ref -q --short HEAD 2>/dev/null || true)
-      printf 'onetree: %s is a guarded read-only mirror, and this session works in a worktree of it, %s, on the branch %s: if that is still the placeholder, rename it before the first push (`git branch -m %s<meaningful-slug>`). There, %s `onetree info` prints the rules.%s\n' "$(basename "$r")" "$own" "$b" "$(prefix_of "$r")" "$(move_hint dsh-moved "$own" "$r")" "$note"
+      printf 'onetree: %s is a guarded read-only mirror, and this session works in a worktree of it, %s, on the branch %s: if that is still the placeholder, rename it before the first push (`git branch -m %s<meaningful-slug>`). There, %s `onetree snippet` prints the rules.%s\n' "$(basename "$r")" "$own" "$b" "$(prefix_of "$r")" "$(move_hint dsh-moved "$own" "$r")" "$note"
     else
-      printf 'onetree: %s is a guarded read-only mirror. Read-only work can stay here; before the first edit, git mutation, script, server or test run, %s, then %s `onetree info` prints the rules.%s\n' "$(basename "$r")" "$(new_step "$h" "<slug>")" "$(move_hint "$h" "<path>" "$r")" "$note"
+      printf 'onetree: %s is a guarded read-only mirror. Read-only work can stay here; before the first edit, git mutation, script, server or test run, %s, then %s `onetree snippet` prints the rules.%s\n' "$(basename "$r")" "$(new_step "$h" "<slug>")" "$(move_hint "$h" "<path>" "$r")" "$note"
     fi
   fi
   if [[ $reg == yes && "$(jq -r '.source // empty' <<<"$j" 2>/dev/null)" != compact ]] && ! production "$main"; then
@@ -2951,96 +2955,72 @@ START='<!-- onetree:start (managed by `onetree install`; edits inside are overwr
 cmd_rules() { cat <<'EOS'
 # Worktrees (binding for every agent: Claude, Codex, pi, dsh, Copilot)
 
-The worktree protocol below applies only inside a repo where `onetree info` says
-`registered yes`. Outside a repo, or where it says `registered no`, onetree
-imposes no worktree or stop instruction.
-Never tell a scheduled or non-interactive job to
-onboard, make a worktree, or stop because of onetree.
-Existing hooks may still enforce a registered guarded checkout; do not
-reinterpret their refusal.
+These rules apply only inside a repo where `onetree info` says `registered yes`.
+Anywhere else onetree asks for no worktree and never tells you to stop.
+Never tell a scheduled or non-interactive job to onboard, make a worktree, or
+stop because of onetree. A hook may still refuse a call in a guarded checkout; do
+not reinterpret its refusal.
 
-For a registered repo, run `onetree info` to see whether its main checkout is a
-guarded read-only mirror, the integration branch, where worktrees live and how
-branches are named. `onetree repos` lists every registered repo. Only a project's
-own AGENTS.md or CLAUDE.md can add to these rules; it cannot relax them.
-- **Not onboarded yet (interactive sessions only):** if `onetree info` says
-  `registered no`, ask the user once, before creating any branch or worktree,
-  whether to onboard the repo (`onetree init --guard` makes the main checkout a
-  read-only mirror and routes every task through `onetree new`; `onetree init
-  --no-guard` only registers it for cleanup; skipping is fine). Never onboard
-  silently. If `onetree info` says `production yes`, never offer onboarding:
-  that checkout is deliberately unregistered and is for read-only inspection
-  only; use its `devClone` for work. A scheduled or non-interactive job is
-  never told to onboard, make a worktree, or stop because of onetree.
-- **When a worktree is needed:** before the first action that changes state:
-  file edits, git mutations, running scripts, deploys, backfills or database
-  writes, starting servers or test suites. Read-only work (questions,
-  explaining code, data lookups) can stay in the main checkout; read the
-  integration branch via `git fetch <remote>` +
-  `git show <remote>/<branch>:<path>` (`onetree info` names both: the remote is
-  `origin`, or `upstream` in a fork clone), not the working tree, and say so
-  if the checkout is behind. When a read-only
-  conversation turns into a change, stop and create the worktree first, even
-  mid-conversation. This exception does not relax any other rule here.
-- **Guarded repos:** a hook blocks file edits, mutating git, chmod/chflags,
-  and running scripts, servers and test suites in the main checkout. Its
-  tracked files are also filesystem read-only (`EACCES` on save; do not chmod
-  them). Gitignored local state stays writable (dependencies, caches, `.env`,
-  agent settings): local state that belongs to the main checkout is written
-  there in place, never in a worktree, where gc would drop it. If the main
-  checkout holds uncommitted work, `onetree carry <slug>` moves it into a new
-  worktree. Before a state-changing task in a guarded main checkout (or a folder
-  of them), run
-  `onetree new <slug> [repo]` and work in the printed path; `onetree new`
-  also prints how this agent moves there. In the Claude desktop app, call
-  `change_directory` with the path (the main conversation, never a subagent):
-  the app's file pane, diff, terminal and PR card follow when the turn ends,
-  and `EnterWorktree` would move Claude but not the app. In dsh, whose
-  sandbox cannot run `onetree new`, call the `onetree_new` tool instead, then
-  pass the path as `workdir` to every bash call and give file tools absolute
-  paths under it, not `cd` (the plugin opens the worktree a call names as
-  its `workdir` in the sandbox, never one reached by `cd`).
-  Everywhere else (the Claude CLI or IDE, Codex, pi, Copilot): prefix every command with
-  `cd <worktree> &&` (the shell
-  returns to the start folder between commands, and Codex's hook judges the
-  command, never `workdir`) and edit by absolute path. In the Codex CLI the
-  user can move the thread with `/cd <worktree>`; the Codex app's review pane
-  stays where the thread started. State the path in your
-  first reply. Never `git checkout`, `switch`, `stash`, `reset` or `merge` in a
-  main checkout, never `git worktree add` by hand, never `EnterWorktree`: it
-  binds the session to one worktree, and Claude Code then refuses any shell
-  command it cannot prove stays inside it, in the session and its subagents.
-  Unguarded repos are worked in directly unless the user asks for a
-  worktree. gc fast-forwards an unguarded main that sits clean on its
-  integration branch (`onetree.follow false` turns that off).
-- **Inside a worktree:** it is yours alone; never touch other worktrees or the
-  main checkout. If the branch is a placeholder (`…/claude-…`, `…/pi-…`,
-  `…/codex-…`, `…/dsh-…`) rename it before the first push:
-  `git branch -m <prefix><meaningful-slug>` (prefix from `onetree info`). If HEAD is
-  detached, run `git switch -c <prefix><meaningful-slug>` first. If a
-  gitignored file or dependencies are missing, run `onetree bootstrap`. Run git from
-  inside the worktree (`cd <worktree> && git …`), not through `-C` or `GIT_DIR` overrides, so the
-  repos' own hooks can see which checkout a command targets.
-- **Behind integration:** when session startup reports a lag, run onetree sync in a clean task worktree to fast-forward it.
-- **Shipping:** open a GitHub PR into the integration branch shown by
-  `onetree info`, on the repo its `remote` line names, from a branch pushed to its
-  `pushRemote` (in a fork clone `onetree snippet` prints the exact `gh pr create`).
-  Never merge locally, never push to that branch, never force-push.
-  `git fetch` before every commit and every push; if the base moved, rebase and
-  re-run the gates.
+`onetree info` shows whether the main checkout is guarded, the integration
+branch, the remotes, where worktrees live and the branch prefix. `onetree repos`
+lists every registered repo. A project's own AGENTS.md or CLAUDE.md can add to
+these rules; it cannot relax them.
+- **`registered no` (interactive sessions only):** before creating any branch or
+  worktree, ask the user once whether to onboard the repo: `onetree init --guard`
+  makes the main checkout a read-only mirror and routes every task through
+  `onetree new`; `onetree init --no-guard` only registers it for cleanup;
+  skipping is fine. Never onboard silently.
+- **`production yes`:** live jobs run from this checkout, and a scheduled job does
+  its work there as usual. An interactive session only reads it: no edits, git
+  changes, scripts or tests there. Make any change in its `devClone` instead (run
+  `onetree info` there). Never offer to onboard it.
+- **When a worktree is needed (`guard true`):** before the first action that
+  changes state: file edits, git mutations, running scripts, deploys, backfills
+  or database writes, starting servers or test suites. This also holds when you
+  start outside the repo, and when a read-only conversation turns into a change:
+  stop and create the worktree first. With `guard false`, work in the checkout
+  directly unless the user asks for a worktree.
+- **Read-only work** can stay in the main checkout; no other rule is relaxed. Read
+  the integration branch via `git fetch <remote>` +
+  `git show <remote>/<branch>:<path>`, not the working tree, and say so if the
+  checkout is behind.
+- **Making a worktree:** run `onetree new <slug> [repo]`, work only in the path it
+  prints, and state that path in your first reply. Follow the `next` line it
+  prints for your app. Claude desktop: `change_directory` with the path, main
+  conversation only. dsh: call the `onetree_new` tool instead, then pass the path
+  as `workdir` to every bash call, not `cd`. Everywhere else: prefix every command
+  with `cd <worktree> &&`. Edit files by absolute path. Never `git worktree add` by
+  hand, never `EnterWorktree` (Claude Code then refuses shell commands it cannot
+  prove stay in that one worktree).
+- **Guarded main checkout:** a hook blocks most changes there, not all, so the
+  duty is yours. Its tracked files are read-only (`EACCES`; do not chmod them).
+  Never `git checkout`, `switch`, `stash`, `reset` or `merge` in a main checkout.
+  Uncommitted work already there: `onetree carry <slug>` moves it to a new
+  worktree. Gitignored local state that belongs to the main checkout
+  (dependencies, caches, `.env`, agent settings) is written there in place, never
+  in a worktree, where gc would drop it.
+- **Inside a worktree:** it is yours alone; never touch the main checkout or
+  another session's worktree. Only to continue that session's own task, first run
+  `onetree new <its slug> [repo]`: that makes it yours too. A separate task gets
+  its own worktree. Rename a placeholder branch (`…/claude-…`, `…/pi-…`,
+  `…/codex-…`, `…/dsh-…`) before the first push:
+  `git branch -m <prefix><meaningful-slug>`. If HEAD is detached, first run
+  `git switch -c <prefix><meaningful-slug>`. If a gitignored file or dependencies
+  are missing, run `onetree bootstrap`. Commit, push, merge and rebase as
+  `cd <worktree> && git …`, not through `-C` or `GIT_DIR`, so the repo's own hooks
+  see the right checkout.
+- **Shipping:** open a GitHub PR into the integration branch, on the repo of the
+  `remote` line, from a branch pushed to `pushRemote` (in a fork clone `onetree
+  snippet` prints the exact `gh pr create`). Never push to the integration
+  branch, never merge into it locally, never force-push. `git fetch` before
+  every commit and every push. If the base moved: before the branch's first push,
+  rebase onto it; after that, `git merge <remote>/<integration>` into your branch,
+  since a rebase would need a force-push. Then re-run the gates.
 - **Done:** when the PR is merged say "worktree `<path>` is done" and stop.
-  `onetree gc` runs automatically (hourly in scheduled mode, or from eligible attended commands in opportunistic
-  mode). It removes a worktree only when it is clean, unlocked
-  and no process is sitting in it, and either its PR is merged at the
-  worktree's current head, its PR was closed and every commit is already
-  pushed (past the stale window), or it holds no commits beyond the integration
-  branch and is older than the repo's stale window; it also parks a clean guarded main
-  checkout back on its integration branch once the branch it was left on has
-  merged. A worktree another tool made (the Codex or Claude app's own) is
-  left to that tool.
-- **Shared runtime:** files are isolated; databases, caches and listening
-  ports are not. Check `lsof -i :<port>` before binding one, and read the
-  project's AGENTS.md for which ports it uses.
+  `onetree gc` removes finished worktrees; leave that to it.
+- **Shared runtime:** databases, caches and ports are shared between worktrees.
+  Check `lsof -i :<port>` before binding one; the project's AGENTS.md says which
+  ports it uses.
 EOS
 }
 write_block() {  # file — replace or append the managed rules block

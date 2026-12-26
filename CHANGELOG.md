@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- The rules `onetree install` writes into each agent's instructions are 27%
+  shorter (6,469 characters to 4,708). `onetree update` or `onetree install`
+  puts the new text in place.
+
+- "Rebase if the base moved" and "never force-push" could not both be followed
+  once a branch was pushed (#30). The rules, `onetree snippet`, the
+  session-start notice and `onetree sync` now say: rebase before the branch's
+  first push, and merge the integration branch into it after that.
+
+- The rules said "never touch other worktrees" but not how to continue another
+  session's work. They now name the step, `onetree new <its slug>`, and keep a
+  separate task in its own worktree.
+
+- The rules no longer tell a scheduled job that a production checkout is
+  read-only: the job does its work there as usual, and interactive sessions
+  still only read.
+
+- The rules against `git -C` now cover only commit, push, merge and rebase, not
+  reading.
+
+- The session-start message and `onetree snippet` said that `onetree info`
+  prints the rules. It does not; they now name `onetree snippet`.
+
 ## 1.4.0 (2026-12-22)
 
 - In the Claude desktop app, a session that moved into a worktree with

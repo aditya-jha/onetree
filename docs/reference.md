@@ -267,6 +267,9 @@ Sync refuses dirty or untracked files, conflicting ignored files, commits
 outside the integration branch, ongoing Git operations, hidden index changes
 and incoming submodule changes. Review, detached and other agents' worktrees
 are ineligible. `onetree new` still returns the existing checkout unchanged.
+For a branch with commits of its own, sync and the session-start notice say how
+to catch up by hand: rebase if the branch was never pushed, else merge the
+integration branch into it.
 
 `onetree sync --json` emits `behind`, `own`, `changed` (an array of paths),
 `lockfileChanged`, `moved` and `reason`. Counts describe the pre-sync
@@ -458,13 +461,21 @@ agent starts runs as you. The repo's own git hooks stay the last line.
 `onetree install` writes a rules block (`onetree rules` prints it) into each
 agent's global instructions. It tells every agent to:
 
-- run `onetree info` to learn a repo's rules, and ask before onboarding a new one;
+- run `onetree info` to learn a repo's setup, and ask before onboarding a new one;
 - in a guarded repo, run `onetree new <slug>` and work only in the printed
   path, stating it in the first reply, never switching branches in the mirror;
 - rename placeholder branches like `feature/claude-…` before the first push;
+- leave another session's worktree alone; only to continue that session's own
+  task, join it first with `onetree new <its slug>`;
 - ship through a PR into the integration branch, fetch before every commit and
   push, never force-push, and say "worktree `<path>` is done" when the PR
-  merges.
+  merges;
+- when the integration branch has moved, rebase onto it before the branch's
+  first push, and merge it into the branch after that: rebasing a pushed branch
+  would need a force-push.
+
+`onetree snippet` prints the same rules filled in for one repo, with its real
+paths, branches and remotes.
 
 A project's own AGENTS.md or CLAUDE.md can add to these rules, for example
 which ports its dev servers bind, but can't relax them.

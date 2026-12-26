@@ -129,7 +129,7 @@ printf '%s\n' '#!/bin/sh' 'echo "codex exec --skip-git-repo-check task"' > "$TMP
 eq "production: codex exec ancestry is silent" "$(cd "$PROD" && printf '{"session_id":"prod-x","transcript_path":null,"cwd":"%s"}' "$PROD" | PATH="$TMP/fakeps:$PATH" ONETREE_SESSION_PID=424242 $ONETREE session)" ""
 st=0; prod_init=$($ONETREE init --no-guard "$PROD" 2>&1) || st=$?
 eq "production: init refuses before registry mutation, so gc and park cannot see the checkout" "$st $(grep -cF 'marked as a production checkout' <<<"$prod_init") $(grep -cF "$PROD" <<<"$($ONETREE repos)")" "1 1 0"
-has "production: the global rules explicitly forbid onboarding a production checkout" "$($ONETREE rules)" 'production yes.*never offer onboarding'
+has_all "production: the global rules explicitly forbid onboarding a production checkout" "$($ONETREE rules)" '^- \*\*`production yes`:' 'Never offer to onboard it'
 
 # Marking an already registered checkout is an invalid operator state. Production still wins over cleanup.
 git -C "$MAIN" config --local onetree.production true
@@ -252,11 +252,11 @@ codex_unreg=$(cd "$UNREG" && printf '{"session_id":"codex-exec","transcript_path
 codex_outside=$(cd "$TMP" && printf '{"session_id":"codex-outside","transcript_path":null,"cwd":"%s"}' "$TMP" | PATH="$TMP/fakeps:$PATH" ONETREE_SESSION_PID=424244 $ONETREE session)
 eq "session mode: codex exec ancestry is silent in an unregistered repo and outside a repo" "$codex_unreg|$codex_outside" "|"
 has_all "rules: scope is registered repos only, and scheduled or non-interactive jobs receive no workflow instruction" "$($ONETREE rules)" \
-  'protocol below applies only inside a repo where `onetree info` says' \
-  'Not onboarded yet \(interactive sessions only\)' \
-  'if `onetree info` says' \
-  'Never tell a scheduled or non-interactive job to' \
-  'onboard, make a worktree, or stop because of onetree'
+  'rules apply only inside a repo where `onetree info` says `registered yes`' \
+  '`registered no` \(interactive sessions only\)' \
+  'Never tell a scheduled or non-interactive job to onboard, make a worktree, or$' \
+  '^stop because of onetree' \
+  'a scheduled job does$'
 
 # a hook-recorded session whose cwd is outside every registered repo. empty kind/main/path must stay empty:
 # bash read treats tab as whitespace and used to slide the elapsed time into kind.
@@ -492,7 +492,7 @@ for a in "$@"; do
 done
 case "$branch" in
   feature/closed-a|feature/closed-b|feature/closed-c) echo "CLOSED deadbeef" ;;
-  feature/synced-a|feature/synced-b) cat "$HOME/${branch#feature/}.pr" ;;
+  feature/synced-a|feature/synced-b|feature/caught-up) cat "$HOME/${branch#feature/}.pr" ;;
 esac
 exit 0
 GH
@@ -535,6 +535,17 @@ git -C "$sb" commit -q --allow-empty -m "own work after the merge"
 json_is "gc: a merged checkout synced past its PR head with main would go; one with its own commit after the merge is kept as after-merge" "$($ONETREE gc --dry-run --json --fresh "$MAIN")" \
   '(map(select(.slug == "synced-a"))[0] | .gc.action == "would-remove" and .gc.code == "in-integration")
    and (map(select(.slug == "synced-b"))[0] | .gc.action == "keep" and .gc.code == "after-merge")'
+
+# a pushed branch catches up by merging the integration branch in (#30), and its PR is then squashed: none of its commits
+# reach main, so only the PR head being that merge commit says it is done
+cu=$($ONETREE new caught-up "$MAIN")
+( cd "$cu" && echo work > caught-up.txt && git add caught-up.txt && git commit -qm work && git push -q -u origin feature/caught-up )
+( cd "$MAIN" && git commit -q --allow-empty -m "the base moved" && git push -q origin main )
+( cd "$cu" && git fetch -q origin && git merge -q --no-edit origin/main && git push -q )   # a plain push: nothing pushed was rewritten
+echo "MERGED $(git -C "$cu" rev-parse HEAD)" > "$TMP/caught-up.pr"
+( cd "$MAIN" && git fetch -q origin && git merge -q --squash origin/feature/caught-up >/dev/null && git commit -qm "caught-up, squashed" && git push -q origin main )
+json_is "gc: a pushed branch that merged main in, then was squash-merged, would go as pr-merged" "$($ONETREE gc --dry-run --json --fresh "$MAIN" | jq -c '.[] | select(.slug == "caught-up")')" \
+  '.gc.action == "would-remove" and .gc.code == "pr-merged"'
 
 # ==== part 2
 # ---- command-position parser: classify the command word, not a regex over the line
@@ -812,6 +823,8 @@ trust_cfg sha256:cee7b3e8d9a14f17d6e3b12c483447c0cf6418ba03e793c3aed853809670cde
 rm "$HOME/.codex/config.toml"; t3=$(codex_trust_ok)
 rm -rf "$HOME/.codex"
 eq "doctor: Codex trusts onetree's hooks only while every saved hash matches; a guard approved at another path, or never approved, fails" "$t1 $t2 $t3" "[true] [false] [false]"
+has_all "rules: a moved base means a rebase before the first push and a merge after it, so no force-push is needed (#30)" "$($ONETREE rules)" \
+  "If the base moved: before the branch's first push,$" 'after that, `git merge <remote>/<integration>` into your branch' 'never force-push'
 has_all "rules: they name dsh, and the read-only exception names the remote from onetree info" "$($ONETREE rules)" 'Claude, Codex, pi, dsh' 'git show <remote>/<branch>:<path>'
 
 # ==== part 3
@@ -931,10 +944,11 @@ $ONETREE init --no-guard "$FK" >/dev/null 2>&1
 $ONETREE init --gh-user dev-org "$FK" >/dev/null 2>&1
 $ONETREE ls --json --fresh "$FK" >/dev/null
 eq "fork: with ghUser, gh runs with that account's token, and info shows the account" "$(grep -F 'pr list -R acme/app --head feature/fork-b' "$GH_LOG" | tail -1 | grep -c 'tok=tok-dev-org$') $($ONETREE info --json "$FK" | jq -c .remotes.ghUser)" '1 {"login":"dev-org","source":"local"}'
-has_all "fork: the snippet reads the integration branch from upstream, says where to push and where the PR opens, with the account" "$($ONETREE snippet "$FK")" \
+has_all "fork: the snippet reads the integration branch from upstream, says where to push and where the PR opens, with the account, and which branch to merge once pushed" "$($ONETREE snippet "$FK")" \
   'read `upstream/nodejs` via `git fetch upstream` \+ `git show`' \
   'push the branch to `origin` \(a bare `git push -u` does\) and open the PR on `acme/app` into `nodejs`' \
-  'GH_TOKEN=\$\(gh auth token --user dev-org\) gh pr create --repo acme/app --base nodejs --head dev:<branch>'
+  'GH_TOKEN=\$\(gh auth token --user dev-org\) gh pr create --repo acme/app --base nodejs --head dev:<branch>' \
+  'after that, `git merge upstream/nodejs` into your branch'
 $ONETREE rm --force fork-a "$FK" >/dev/null 2>&1 || true; $ONETREE rm --force fork-b "$FK" >/dev/null 2>&1 || true; $ONETREE rm --force review-feature-fork-a "$FK" >/dev/null 2>&1 || true
 
 # ==== part 4
@@ -1169,8 +1183,9 @@ fh=$(cd "$b2" && jq -nc '{session_id: "s-other"}' | env -u CLAUDE_CODE_SESSION_I
 eq "owners: in another session's worktree a git write is refused and so is reading it out as the main checkout's; the refusal and the session-start hint say how to make one's own worktree and how a fork joins" \
   "$(grep -c "onetree guard (mutating git): $b2, the worktree another agent session works in (branch feature/bind-2).*run \`onetree new <slug> cw-main\`, then call \`change_directory\`.*run \`onetree new bind-2 cw-main\` makes the worktree yours too" <<<"$fo") $(grep -c 'read-only main checkout' <<<"$fo") $(grep -c "this session starts in $b2, the worktree another agent session works in.*run \`onetree new bind-2\` makes the worktree yours too" <<<"$fh")" "1 0 1"
 kill $HC $HX $HY $HP $HD 2>/dev/null; wait $HC $HX $HY $HP $HD 2>/dev/null || true
+has "session hint: it names the command that prints the rules" "$(cd "$CW" && $ONETREE session </dev/null)" '`onetree snippet` prints the rules'
 eq "session hint and rules: each host is told its own way in" \
-  "$(cd "$CW" && ONETREE_HOST=claude-app $ONETREE session </dev/null | grep -c 'call `change_directory` with <path>') $(cd "$CW" && ONETREE_HOST=codex-cli $ONETREE session </dev/null | grep -c 'type `/cd <path>`') $($ONETREE rules | grep -cE '`change_directory` with the path|`/cd <worktree>`') $($ONETREE snippet "$CW" | grep -c 'Claude desktop app: call `change_directory`')" "1 1 2 1"
+  "$(cd "$CW" && ONETREE_HOST=claude-app $ONETREE session </dev/null | grep -c 'call `change_directory` with <path>') $(cd "$CW" && ONETREE_HOST=codex-cli $ONETREE session </dev/null | grep -c 'type `/cd <path>`') $($ONETREE rules | grep -c 'Claude desktop: `change_directory` with the path') $($ONETREE snippet "$CW" | grep -c 'Claude desktop app: call `change_directory`')" "1 1 1 1"
 ln -s "$b1" "$TMP/b1-link"
 ONETREE_HOST=claude-cli $ONETREE new bind-1 "$CW" >/dev/null 2>&1   # the guard calls below come from this shell's pid: it works in bind-1 too
 guard_table "guard: from the mirror, apply_patch with absolute worktree paths and commands with a workdir in the worktree pass; mirror paths, a patch naming no file, and a workdir in the mirror are refused" "$CW" \
@@ -1952,6 +1967,8 @@ git -C "$MAIN" add -Af; git -C "$MAIN" commit -qm incoming; git -C "$MAIN" push 
 tip=$(git -C "$MAIN" rev-parse HEAD)
 git -C "$MAIN" update-ref refs/remotes/origin/main "$before"   # a push from a different clone would leave the cache here unchanged
 eq "session: a warm fetch cache can briefly omit new remote commits" "$(cd "$s" && ONETREE_FETCH_TTL=3600 $ONETREE session </dev/null)" ""
+has "session: a behind branch with commits of its own is told to rebase only if it was never pushed, else to merge" "$(cd "$o" && ONETREE_FETCH_TTL=0 $ONETREE session </dev/null)" \
+  'behind main\. It has 1 commit\(s\) of its own\. If the branch was never pushed, rebase onto origin/main; if it was, run `git merge origin/main`'
 notice=$(cd "$s" && ONETREE_FETCH_TTL=0 $ONETREE session </dev/null)
 has "session: a cold fetch reports the lag in one line" "$notice" '^onetree: This worktree is 1 commit\(s\) behind main\..*onetree sync'
 eq "new: reuse still leaves a behind worktree at its original commit" \
@@ -1991,7 +2008,7 @@ rm "$dir/MERGE_HEAD"
 printf '%s\n' $'different\t-\t-' > "$dir/onetree-owners"
 ONETREE_SESSION_ID=sync-test sync_denied "refuses another session's worktree" "$d" "another agent"
 rm "$dir/onetree-owners"
-sync_denied "refuses a branch with its own commits" "$o" "of your own"
+sync_denied "refuses a branch with its own commits, and says how to catch up without a force-push" "$o" "of your own; rebase onto origin/main if the branch was never pushed, else git merge origin/main"
 sync_denied "refuses a remote task branch with other work" "$pub" "published branch"
 sync_denied "refuses pinned review worktrees" "$r" "pinned"
 sync_denied "refuses the main checkout" "$MAIN" "existing task worktree"

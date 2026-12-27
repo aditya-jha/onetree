@@ -9,14 +9,14 @@
 #            else origin)
 #   config   ~/.config/onetree/config (global) < <repo>/.onetree (committed) < <repo>/.git/config [onetree] (local),
 #            all git-config format. keys: integration guard root branchPrefix copy keep keepSource bootstrap stale
-#            writable lockIgnored; per clone only, never from a committed .onetree: remote pushRemote ghUser
+#            writable lockIgnored codexHooks; per clone only, never from a committed .onetree: remote pushRemote ghUser
 #            production devClone. `onetree info` shows the effective values.
 #
 # Repos
 #   init [repo] [--guard|--no-guard] [--integration B] [--root D] [--branch-prefix P] [--copy "f g"]
 #        [--keep "f g"] [--keep-source D] [--bootstrap CMD] [--stale H] [--remote R] [--push-remote R]
 #        [--gh-user LOGIN] [--writable "p d/"|--writable-add "p"|--writable-remove "p"] [--exclude-writable]
-#        [--lock-ignored|--no-lock-ignored] [--carry <slug> [--carry-untracked]] [--file]
+#        [--lock-ignored|--no-lock-ignored] [--codex-hooks|--no-codex-hooks] [--carry <slug> [--carry-untracked]] [--file]
 #                              register a repo and set its behaviour; --file writes a committable .onetree instead.
 #                              A guarded mirror locks what git tracks or would track; gitignored paths (deps, caches,
 #                              .env) stay writable unless --lock-ignored. --writable: local state to keep writable
@@ -145,7 +145,7 @@ cfg_dump() {  # main — three git calls, then every cfg lookup for this main is
 }
 LCK=
 # git lists keys in lower case
-lc_key() { case "$1" in branchPrefix) LCK=branchprefix ;; keepSource) LCK=keepsource ;; pushRemote) LCK=pushremote ;; ghUser) LCK=ghuser ;; lockIgnored) LCK=lockignored ;; *) LCK=$1 ;; esac; }
+lc_key() { case "$1" in branchPrefix) LCK=branchprefix ;; keepSource) LCK=keepsource ;; pushRemote) LCK=pushremote ;; ghUser) LCK=ghuser ;; lockIgnored) LCK=lockignored ;; codexHooks) LCK=codexhooks ;; *) LCK=$1 ;; esac; }
 # key main — sets CFG_VAL and CFG_SRC (local | file | global) from the winning layer, like git config --get: the layer's
 # last value; 1 when unset
 cfg_find() {
@@ -2522,6 +2522,11 @@ cmd_resume() {  # [slug|session] [repo] — list this repo's agent sessions and 
 }
 # [--task <slug>] <agent> [args…] — become the agent (exec) where it should run: in a guarded mirror, a fresh worktree;
 # with --task, that named worktree of the repo here, guarded or not, print and exec modes too (a launcher's job
+# refuses to start Codex where the repo's own hooks, or onetree's (which would refuse the calls), are off
+launch_codex_hooks() {
+  codex_hooks_ok "$PWD" "" start || die "codex was not started: $(basename "$CODEX_MAIN") ships its own Codex hooks and Codex would not run them: $CODEX_WHY. To fix it, $CODEX_FIX"
+  [[ -z "$CODEX_MAIN" ]] || codex_trusted || die "codex was not started: Codex skips onetree's own hooks until you approve them, and $(basename "$CODEX_MAIN") relies on them (codexHooks). To fix it, run \`command codex\`, type /hooks and approve them"
+}
 cmd_launch() {
   local task="" agent p x
   local -a pre=()           # that will edit); anywhere else, exactly as typed
@@ -2530,9 +2535,11 @@ cmd_launch() {
   case "$agent" in claude|codex|pi|dsh) ;; *) die "launch: claude, codex, pi or dsh, not $agent" ;; esac
   maybe_opportunistic_gc launch
   if [[ -n "$task" ]]; then
+    [[ "$agent" != codex ]] || launch_codex_hooks
     p=$(cmd_new "$task") || die "launch: no worktree, so $agent was not started"
   else
     case "$agent" in claude) onetree_claude_passthrough "$@" && exec claude "$@" ;; codex) onetree_codex_passthrough "$@" && exec codex "$@" ;; esac
+    [[ "$agent" != codex ]] || launch_codex_hooks
     guarded_main_of_path "$PWD" >/dev/null || exec "$agent" "$@"
     p=$(ONETREE_CMD=auto cmd_auto "$agent") && [[ -n "$p" ]] || { printf 'onetree: refused to start %s in a guarded main checkout\n' "$agent" >&2; exit 1; }
     # never `claude -w`: that binds the session to the worktree and Claude then refuses any shell it cannot prove stays
@@ -2590,6 +2597,7 @@ cmd_init() {
     case "$a" in
       --guard) keys+=(guard); vals+=(true) ;;  --no-guard) keys+=(guard); vals+=(false) ;;
       --lock-ignored) keys+=(lockIgnored); vals+=(true) ;;  --no-lock-ignored) keys+=(lockIgnored); vals+=(false) ;;
+      --codex-hooks) keys+=(codexHooks); vals+=(true) ;;  --no-codex-hooks) keys+=(codexHooks); vals+=(false) ;;
       --integration) keys+=(integration); vals+=("${1:?}"); shift ;;
       --root) keys+=(root); vals+=("${1:?}"); shift ;;
       --branch-prefix) keys+=(branchPrefix); vals+=("${1:?}"); shift ;;
@@ -2773,6 +2781,7 @@ cmd_info() {
   printf 'ghUser        %s\nworktrees     %s/%s/<slug>\nbranch        %s<slug>\ncopy          %s\nkeep          %s\nkeepSource    %s\nwritable      %s\nbootstrap     %s\nstale         %sh\ndeps          %s\n' \
     "$ghu" "$(root_of "$main")" "$(basename "$main")" "$(prefix_of "$main")" "${cp:-(none)}" "$(cfg keep "$main" "(none)")" "$(cfg keepSource "$main" "$main")" "$wr" "$(cfg bootstrap "$main" "(auto: lockfile-based)")" "$(cfg stale "$main" 24)" \
     "$([[ $DEPS_STATE == none ]] && echo "(no package.json)" || echo "$DEPS_PM, $DEPS_STATE: $DEPS_WHY")"
+  [[ "$(cfg codexHooks "$main" false)" != true ]] || printf 'codexHooks    true: Codex works here only while it runs the hooks this repo ships\n'
   for k in $REM_SKIPPED; do printf 'onetree: warning: the committed .onetree sets %s; ignored, because it names something per clone. Set it with onetree init --%s\n' "$k" "$(case $k in pushRemote) echo push-remote ;; ghUser) echo gh-user ;; *) echo remote ;; esac) <value>" >&2; done
   [[ $reg == yes && $prod == yes ]] && printf 'onetree: warning: this production checkout is still registered; run `onetree unregister %s` in a terminal before leaving the marker set\n' "$main" >&2
   rem_url "$RB" >/dev/null || git -C "$main" config --get "remote.$RB.url" >/dev/null 2>&1 || printf 'onetree: warning: no remote named %s (git remote -v)\n' "$RB" >&2
@@ -2848,9 +2857,16 @@ cmd_session() {
   [[ -t 0 ]] || j=$(cat 2>/dev/null || true)
   # Copilot's own payload says sessionId; everything below reads session_id
   if [[ "$j" == *'"sessionId"'* ]] && n=$(jq -c 'if has("sessionId") and (has("session_id") | not) then . + {session_id: .sessionId, agent: (.agent // "copilot")} else . end' <<<"$j" 2>/dev/null); then j=$n; fi
+  case "$(agent_from_payload "$j")" in codex) session_codex_hooks "$j" ;; unknown) codex_parent >/dev/null && session_codex_hooks "$j" ;; esac
   [[ "$(agent_from_payload "$j")" == copilot ]] || session_text "$j"
   out=$(session_text "$j"); [[ -z "$out" ]] || jq -n --arg c "$out" '{additionalContext: $c}'
   exit 0
+}
+# hook json — checks a starting Codex session's repo hooks, and says so when the guard will refuse its calls
+session_codex_hooks() {
+  local d sid; d=$(jq -r '.cwd // empty' <<<"$1" 2>/dev/null) || d=; sid=$(jq -r '.session_id // empty' <<<"$1" 2>/dev/null) || sid=
+  local how=start; [[ "$(jq -r '.source // empty' <<<"$1" 2>/dev/null)" != compact ]] || how=call   # a compaction starts nothing anew
+  codex_hooks_ok "${d:-$PWD}" "$sid" "$how" || printf 'onetree: %s ships its own Codex hooks and Codex is not running them: %s. Every command and edit will be refused. Tell the user first: %s.\n' "$(basename "$CODEX_MAIN")" "$CODEX_WHY" "$CODEX_FIX"
 }
 session_text() {
   local j=$1 main r t reg=no
@@ -3552,6 +3568,87 @@ codex_trust() {  # -> "key<TAB>hash<TAB>trusted hash" for each onetree hook in ~
   done
 }
 codex_trusted() { local rows; rows=$(codex_trust) && [[ -n "$rows" ]] && ! awk -F'\t' '$2 != $3 { bad = 1 } END { exit !bad }' <<<"$rows"; }
+# ---- a repo's own Codex hooks (onetree.codexHooks). Codex runs the hooks in a repo's .codex/hooks.json only while the
+# main checkout is trusted and each hook is approved there, worktrees included, and otherwise skips them, mostly without a word.
+# main -> 0 when this registered repo asks onetree to insist on its hooks
+codex_hooks_wanted() {
+  local r
+  [[ "$(cfg codexHooks "$1" false)" == true ]] || return 1
+  while IFS= read -r r; do [[ -n "$r" && "$(real "$r")" == "$1" ]] && return 0; done < <(repos_all)
+  return 1
+}
+# the codex this hook runs under, by path; 1 when it is another program
+codex_parent() {
+  local p e; p=${ONETREE_SESSION_PID:-$(agent_pid)}
+  if [[ "$p" =~ ^[0-9]+$ ]]; then
+    e=$(readlink "/proc/$p/exe" 2>/dev/null) || e=$(ps -ww -o comm= -p "$p" 2>/dev/null) || e=
+    [[ "${e##*/}" == codex && -x "$e" ]] && { printf '%s\n' "$e"; return 0; }
+  fi
+  return 1
+}
+codex_bin() { codex_parent || command -v codex; }   # the app brings its own, which is not on PATH
+# codex folder -> Codex's own `hooks/list` answer for a session there, as JSON; 1 when none came. A subshell: it holds two pipes open, because
+# the app server leaves unanswered what it had not read when its input closes. 7 s at most: Codex lets a call
+# through when a hook outlives its time limit, 10 s for `onetree session` and 20 for `onetree guard`
+codex_hooks_list() (
+  local d p line ans=""
+  trap '' PIPE; d=$(mktemp -d) || exit 1; trap 'rm -rf "$d"' EXIT; mkfifo "$d/in" "$d/out" || exit 1
+  ( cd / && bounded 7 "$1" app-server < "$d/in" > "$d/out" 2>/dev/null ) & p=$!
+  exec 7> "$d/in" 8< "$d/out"
+  { printf '%s\n' '{"id":1,"method":"initialize","params":{"clientInfo":{"name":"onetree","version":"'"$VERSION"'"}}}' '{"method":"initialized"}'
+    jq -cn --arg d "$2" '{id: 2, method: "hooks/list", params: {cwds: [$d]}}'; } >&7 2>/dev/null
+  while IFS= read -r -t 7 line <&8; do
+    if ans=$(jq -ce 'select(.id == 2) | .result.data[0] | select(.hooks | type == "array")' <<<"$line" 2>/dev/null); then break; fi
+    [[ "$line" == *'"id":2,'* ]] && break
+  done
+  exec 7>&- 8<&-; wait "$p" 2>/dev/null || true
+  [[ -n "$ans" ]] && printf '%s\n' "$ans"
+)
+# main folder -> CODEX_WHY: empty when Codex runs every hook the repo ships for a session in that folder (0), else what is
+# wrong. 1: they are off. 2: Codex gave no answer. The answer is kept until the hooks, Codex's config or codex itself change
+CODEX_WHY=; CODEX_FIX=; CODEX_MAIN=
+codex_hooks_check() {
+  local m=$1 dir=$2 f="$1/.codex/hooks.json" int n bin key c ans
+  CODEX_WHY=; CODEX_FIX="run \`command codex\` in $m, accept its trust question, type /hooks and approve what it lists, then start Codex again"
+  if [[ ! -f "$f" ]]; then
+    int=$(integration "$m"); remotes_resolve "$m"
+    git -C "$m" cat-file -e "refs/remotes/$RB/$int:.codex/hooks.json" 2>/dev/null || return 0
+    CODEX_WHY="the main checkout has no .codex/hooks.json, though $RB/$int has one"
+    CODEX_FIX="bring $m up to date (\`onetree park $(basename "$m")\`), then $CODEX_FIX"; return 1
+  fi
+  n=$(jq -e '[(.hooks // {})[][] | (.hooks // [])[]] | length' "$f" 2>/dev/null) || { CODEX_WHY="$f cannot be read as hooks"; CODEX_FIX="repair that file"; return 1; }
+  [[ "$n" != 0 ]] || return 0
+  bin=$(codex_bin) || { CODEX_WHY="there is no codex to ask"; CODEX_FIX="run \`onetree doctor\`"; return 2; }
+  key=$({ printf '%s\n' "$dir" "$bin" "$(mtime "$bin")"; cat "$f" "$m/.codex/config.toml" "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null; true; } | sha256)
+  c="$CACHE/codex-hooks/$(printf '%s' "$dir" | sha256)"
+  if [[ -f "$c" && "$(head -1 "$c")" == "$key" ]]; then CODEX_WHY=$(sed -n 2p "$c")
+  else
+    ans=$(codex_hooks_list "$bin" "$dir") || { CODEX_WHY="Codex did not say whether they are on"; CODEX_FIX="start Codex again; if it stays, run \`onetree doctor\`"; return 2; }
+    CODEX_WHY=$(jq -r --argjson n "$n" '[.hooks[] | select(.source == "project")] as $h | [$h[] | select(.enabled and (.trustStatus == "trusted" or .trustStatus == "managed"))] as $on
+      | if ($h | length) == 0 then "Codex loads none of them, so it does not trust the main checkout"
+        elif ($on | length) < ($h | length) then ([$h[] | select(.enabled | not)] | length) as $off
+          | "\(($h | length) - ($on | length)) of \($h | length) are " + (if $off > 0 then "switched off or " else "" end) + "not approved, or changed since they were"
+        elif ($h | length) < $n then "Codex loads only \($h | length) of \($n)" else "" end' <<<"$ans") || return 2
+    { mkdir -p "${c%/*}" && printf '%s\n%s\n' "$key" "$CODEX_WHY" > "$c.$$" && mv -f "$c.$$" "$c"; } 2>/dev/null || rm -f "$c.$$" 2>/dev/null
+  fi
+  [[ -z "$CODEX_WHY" ]]
+}
+# folder session-id start|call -> 0 when a Codex session there may work; else CODEX_WHY and CODEX_FIX say why not. An open
+# session does not see an approval given elsewhere, so one that was found without its hooks stays marked until Codex starts again
+codex_hooks_ok() {
+  local m st=0 mark=""; CODEX_WHY=
+  m=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0; m=$(real "$(dirname "$m")")
+  codex_hooks_wanted "$m" || return 0
+  [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]] && mark="$SESSIONS/codex-hooks-off/$2"
+  [[ "$3" == start && -n "$mark" ]] && rm -f "$mark"
+  codex_hooks_check "$m" "$(real "$1")" || st=$?
+  CODEX_MAIN=$m
+  if [[ $st == 1 && -n "$mark" ]]; then { mkdir -p "${mark%/*}" && : > "$mark"; } 2>/dev/null || true
+  elif [[ $st == 0 && -n "$mark" && -f "$mark" ]]; then
+    st=1; CODEX_WHY="they are approved now, but this session started without them"; CODEX_FIX="start Codex again (\`codex resume\` keeps the conversation)"
+  fi
+  return "$st"
+}
 uninstall_gc_job() {
   if [[ "$(uname)" == Darwin ]]; then
     launchctl bootout "gui/$(id -u)/com.onetree.gc" 2>/dev/null || true
@@ -3772,6 +3869,11 @@ cmd_doctor() {
     m=$(real "$m"); remotes_resolve "$m"
     if [[ "$RB_SRC" != default || "$RP_SRC" != default ]]; then chk "remotes of $m resolve (base $RB, push $RP)" 'git -C "$m" config --get "remote.$RB.url" && git -C "$m" config --get "remote.$RP.url"'; fi
     if [[ -f "$m/.onetree" ]]; then chk "committed .onetree of $m sets no per-clone key (remote, pushRemote, ghUser)" '[[ -z "$REM_SKIPPED" ]]'; fi
+  done < <(repos_all)
+  while IFS= read -r m; do
+    [[ -n "$m" && -d "$HOME/.codex" ]] || continue
+    m=$(real "$m"); codex_hooks_wanted "$m" || continue
+    chk "Codex runs the hooks $m ships (if not: run \`command codex\` there, type /hooks, approve them)" 'codex_hooks_check "$m" "$m"'
   done < <(repos_all)
   local names; names=$(repo_names)
   if [[ $json == 1 ]]; then
@@ -4152,7 +4254,7 @@ _onetree_target() {
 # dir args… (after `onetree`) — prints rule\tpath, 0 when the command turns the guard off: uninstall while any repo is
 # guarded; unregister of a guarded repo; an init on one whose last --guard/--no-guard is --no-guard
 _onetree_self() {
-  local dir=$1 sub=${2:-} a repo="" off=0 m
+  local dir=$1 sub=${2:-} a repo="" off=0 choff=0 m
   if [[ $# -ge 2 ]]; then shift 2; else shift; fi
   case "$sub" in
     uninstall) [[ -n "$(guarded_mains)" ]] || return 1; _hit "$SELF_OFF: onetree uninstall" "$(_cfg_real)"; return 0 ;;
@@ -4162,11 +4264,14 @@ _onetree_self() {
         case "$a" in
           --guard) off=0 ;;
           --no-guard) off=1 ;;
+          --codex-hooks) choff=0 ;;
+          --no-codex-hooks) choff=1 ;;
           --integration|--root|--branch-prefix|--copy|--keep|--keep-source|--bootstrap|--stale|--remote|--push-remote|--gh-user|--writable|--writable-add|--writable-remove|--carry) [[ $# -gt 0 ]] && shift ;;
           -*) ;;
           *) repo=$a ;;
         esac
       done
+      if [[ $off == 0 && $choff == 1 ]] && m=$(_onetree_target "$dir" "$repo"); then _hit "$SELF_OFF: onetree init --no-codex-hooks" "$m"; return 0; fi
       [[ $off == 1 ]] || return 1 ;;
     *) return 1 ;;
   esac
@@ -4573,6 +4678,13 @@ block() {
 # path rule — refuse a command that would turn the guard off or change onetree's settings, wherever the agent runs it.
 # path is the guarded main it touches, or onetree's config file when it touches every repo (main and repo are then empty
 # in the event)
+# a Codex session whose repo's own hooks are off: nothing runs until the user has put them back
+block_codex_hooks() {
+  local apid; apid=${ONETREE_SESSION_PID:-$(agent_pid)}; [[ "$apid" =~ ^[0-9]+$ ]] || apid=null
+  log_event guard decision=block "rule=codex hooks off" "tool=${tool:-}" agent=codex "session=${sid:-}" "pid:=$apid" "cwd=${cwd:-}" "path=$cwd" "main=$CODEX_MAIN" "repo=$(basename "$CODEX_MAIN")" "command=${cmd:-}" "file=${fp:-}" "reason=$CODEX_WHY"
+  printf "onetree guard (codex hooks off): %s ships its own Codex hooks and Codex is not running them: %s. Every command and edit is refused until they run. Stop here, do not approve anything yourself, and tell the user: %s.\n" "$(basename "$CODEX_MAIN")" "$CODEX_WHY" "$CODEX_FIX" | refuse
+  exit 2
+}
 block_self() {
   local m="" r="" what apid
   if _is_guarded "$1"; then m=$1; r=$(basename "$1"); what="the guarded repo $r ($1)"
@@ -4671,6 +4783,9 @@ cmd_guard() {
   scwd=$cwd   # the session's own directory, whatever workdir a call names
   # the pi extension says so; Claude and Codex are told apart by where they keep transcripts
   [[ -n "$agent" ]] || agent=unknown
+  # a session that saves no transcript (codex exec --ephemeral) or keeps it elsewhere (CODEX_HOME) is known by its process
+  if [[ "$agent" == unknown ]] && codex_parent >/dev/null; then agent=codex; fi
+  [[ "$agent" != codex ]] || codex_hooks_ok "$cwd" "$sid" call || block_codex_hooks
   case "$tool" in
     Edit|Write|MultiEdit|NotebookEdit)
       fp=$(jq -r '.tool_input.file_path // .tool_input.path // .tool_input.notebook_path // empty' <<<"$j" 2>/dev/null) || exit 0; [[ -n "$fp" ]] || exit 0

@@ -154,7 +154,7 @@ Repos
   init [repo] [--guard|--no-guard] [--integration B] [--root D] [--branch-prefix P] [--copy "f g"] [--keep "f g"]
        [--keep-source D] [--bootstrap CMD] [--stale H] [--file] [--remote R] [--push-remote R] [--gh-user LOGIN]
        [--writable "f d/"|--writable-add "f"|--writable-remove "f"] [--exclude-writable]
-       [--lock-ignored|--no-lock-ignored] [--carry <slug> [--carry-untracked]]
+       [--lock-ignored|--no-lock-ignored] [--codex-hooks|--no-codex-hooks] [--carry <slug> [--carry-untracked]]
   repos | unregister [repo] | info [repo] [--json] | snippet [repo]
 Worktrees
   new <slug> [repo] | carry <slug> [repo] [--untracked] | review <branch>|<PR> [repo]

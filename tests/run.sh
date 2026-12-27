@@ -823,6 +823,55 @@ trust_cfg sha256:cee7b3e8d9a14f17d6e3b12c483447c0cf6418ba03e793c3aed853809670cde
 rm "$HOME/.codex/config.toml"; t3=$(codex_trust_ok)
 rm -rf "$HOME/.codex"
 eq "doctor: Codex trusts onetree's hooks only while every saved hash matches; a guard approved at another path, or never approved, fails" "$t1 $t2 $t3" "[true] [false] [false]"
+# ---- a repo's own Codex hooks (onetree.codexHooks, #83): a stub codex answers hooks/list from $CH.answer and logs each start
+CH=$TMP/ch; git clone -q origin.git "$CH" 2>/dev/null; $ONETREE init --no-guard --codex-hooks "$CH" >/dev/null 2>&1; mkdir -p "$CH/.codex" "$TMP/chbin" "$HOME/.codex"
+printf '%s\n' '#!/bin/sh' 'echo x >> "'"$CH"'.log"' 'while read -r l; do case "$l" in *hooks/list*) cat "'"$CH"'.answer"; exit ;; esac; done' > "$TMP/chbin/codex"; chmod +x "$TMP/chbin/codex"
+ch_answer() { jq -cn --argjson h "$1" '{id: 2, result: {data: [{hooks: ([{source: "user", enabled: true, trustStatus: "untrusted"}] + $h)}]}}' > "$CH.answer"; }
+ch_hook() { printf '{"source":"project","enabled":%s,"trustStatus":"%s"}' "$1" "$2"; }
+ch_file() { mkdir -p "$CH/.codex"; jq -n --arg c "$1" '{hooks: {PreToolUse: [{matcher: "Bash", hooks: [{type: "command", command: $c}]}]}}' > "$CH/.codex/hooks.json"; }   # a new command each time, so no kept answer is used
+ch_call() { jq -nc --arg s "$1" --arg d "$CH" --arg t "${2-/x/.codex/s.jsonl}" --arg src "${3:-}" '{session_id: $s, cwd: $d, transcript_path: $t, tool_name: "Bash", tool_input: {command: "ls"}, source: $src}'; }
+ch_guard() { ch_call "$@" | PATH=$TMP/chbin:$PATH ONETREE_NO_EVENTS=1 $ONETREE guard 2>"$CH.err"; }
+ch_is() { if ch_guard "$1"; then printf 'runs'; else printf 'refused'; fi; }   # session
+ch=""; n=0
+while IFS='|' read -r want why answer; do n=$((n+1)); ch_file "echo $n"; ch_answer "$answer"
+  got=$(ch_is "s$n"); [[ "$got" == "$want" ]] && { [[ -z "$why" ]] || grep -qF -- "$why" "$CH.err"; } || ch+=" $n:$got:$(cat "$CH.err")"
+done <<EOF
+runs||[$(ch_hook true trusted)]
+runs||[$(ch_hook true managed)]
+refused|not approved, or changed|[$(ch_hook true untrusted)]
+refused|not approved, or changed|[$(ch_hook true modified)]
+refused|switched off|[$(ch_hook false trusted)]
+refused|1 of 2 are|[$(ch_hook true trusted),$(ch_hook true modified)]
+refused|does not trust the main checkout|[]
+EOF
+eq "codexHooks: a Codex call runs only while Codex lists every hook the repo ships as on and approved; each refusal names its reason" "$ch" ""
+ch_file "echo none"; echo '{"id":2,"error":{}}' > "$CH.answer"; a=$(ch_is sx); b=$(grep -c 'did not say' "$CH.err"); ch_answer "[$(ch_hook true trusted)]"
+eq "codexHooks: no answer from Codex refuses the call, and is not kept: the next call asks again" "$a $b $(ch_is sx)" "refused 1 runs"
+: > "$CH.log"; ch_is sx >/dev/null; a=$(wc -l < "$CH.log" | tr -d ' '); echo '# changed' >> "$HOME/.codex/config.toml"; ch_is sx >/dev/null
+eq "codexHooks: Codex's answer is kept until its config changes" "$a $(wc -l < "$CH.log" | tr -d ' ')" "0 1"
+printf '{x' > "$CH/.codex/hooks.json"; a=$(ch_is sy); rm "$CH/.codex/hooks.json"; b=$(ch_is sz)
+( cd "$CH" && git checkout -q -b ch-hooks && ch_file "echo up" && git add -f .codex && git commit -qm hooks && git update-ref refs/remotes/origin/main HEAD && git checkout -q main )
+eq "codexHooks: an unreadable hooks file refuses; a repo with none is left alone, until the integration branch has one the main checkout lacks" "$a $b $(ch_is sw) $(grep -c 'though origin/main has one' "$CH.err")" "refused runs refused 1"
+ch_file "echo late"; ch_answer "[$(ch_hook true untrusted)]"; a=$(ch_is s-open); ch_file "echo late2"; ch_answer "[$(ch_hook true trusted)]"
+b=$(ch_is s-open); ch_call s-open /x/.codex/s.jsonl compact | PATH=$TMP/chbin:$PATH $ONETREE session >/dev/null 2>&1; c=$(ch_is s-open)
+ch_call s-open /x/.codex/s.jsonl resume | PATH=$TMP/chbin:$PATH $ONETREE session >/dev/null 2>&1
+eq "codexHooks: a session that began without the hooks stays refused after an approval elsewhere, through a compaction, until Codex starts it again" "$a $b $c $(ch_is s-open)" "refused refused refused runs"
+ch_file "echo off"; ch_answer "[$(ch_hook true untrusted)]"
+has "codexHooks: a starting session is told first that its calls will be refused" "$(ch_call s-new /x/.codex/s.jsonl startup | PATH=$TMP/chbin:$PATH $ONETREE session 2>/dev/null)" 'ch ships its own Codex hooks and Codex is not running them'
+a=$(ch_guard s-cl /x/.claude/t.jsonl && echo runs); git -C "$CH" config onetree.codexHooks false; b=$(ch_is s-off); git -C "$CH" config onetree.codexHooks true
+eq "codexHooks: another agent's calls, and a repo without the setting, are left alone" "$a $b" "runs runs"
+# a real process named codex around the hook, and no transcript path: a copy of bash, since a script would go by its interpreter's name
+mkdir -p "$TMP/chreal"; cp "$(command -v bash)" "$TMP/chreal/codex"; codesign -s - -f "$TMP/chreal/codex" >/dev/null 2>&1 || true
+rm -rf "$ONETREE_CACHE/codex-hooks"; ch_call s-eph "" > "$CH.in"
+a=$(env -u ONETREE_SESSION_PID ONETREE_NO_EVENTS=1 "$TMP/chreal/codex" -c '"$1" guard < "$2" 2>&1; echo "exit $?"' _ "$ONETREE" "$CH.in")
+has "codexHooks: a Codex session that saves no transcript (--ephemeral) is known by its process, and refused too" "$a" '^exit 2$'
+d=$(PATH=$TMP/chbin:$PATH doctor_json | jq -c '[.checks[] | select(.name | startswith("Codex runs the hooks")) | .ok]')
+a=$(cd "$CH" && PATH=$TMP/chbin:$PATH $ONETREE launch codex 2>&1; echo "exit $?"); ch_file "echo on"; ch_answer "[$(ch_hook true trusted)]"
+b=$(cd "$CH" && PATH=$TMP/chbin:$PATH $ONETREE launch codex 2>&1; echo "exit $?")
+eq "codexHooks: doctor fails, and launch does not start Codex, while the repo's hooks are off, or onetree's own" \
+  "$d $(PATH=$TMP/chbin:$PATH doctor_json | jq -c '[.checks[] | select(.name | startswith("Codex runs the hooks")) | .ok]') $(grep -c 'was not started: ch ships' <<<"$a") $(grep -c "onetree's own hooks until" <<<"$b") $(grep -c '^exit 1$' <<<"$a$b")" "[false] [true] 1 1 1"
+guard_table "codexHooks: an agent may switch the check on, not off" "$CH" allow "$ONETREE init --codex-hooks" 'block~turning the guard off' "onetree init --no-codex-hooks"
+$ONETREE unregister "$CH" >/dev/null 2>&1; rm -rf "$HOME/.codex"
 has_all "rules: a moved base means a rebase before the first push and a merge after it, so no force-push is needed (#30)" "$($ONETREE rules)" \
   "If the base moved: before the branch's first push,$" 'after that, `git merge <remote>/<integration>` into your branch' 'never force-push'
 has_all "rules: they name dsh, and the read-only exception names the remote from onetree info" "$($ONETREE rules)" 'Claude, Codex, pi, dsh' 'git show <remote>/<branch>:<path>'

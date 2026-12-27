@@ -515,17 +515,20 @@ repo. A repo without a hooks file is left alone, unless the integration branch
 has one that the main checkout lacks.
 
 onetree asks Codex itself (`codex app-server`, `hooks/list`) and keeps the
-answer until the hooks file, Codex's config or Codex changes. No answer within
-7 seconds counts as a refusal, and the next call asks again. An open session
-does not notice an approval given in another one, so a session that began
-without the hooks stays refused until Codex is started again; `codex resume`
-keeps the conversation.
+answer until a file it is based on or Codex changes. No answer within 7 seconds
+counts as a refusal, and the next call asks again. An open session does not notice an approval given in another one, so a session that began
+without the hooks, or could not check them, stays refused until Codex is started
+again; `codex resume` keeps the conversation.
 
 onetree never approves a hook: whoever can approve one can approve what it just
 changed, so that stays with the user, and an agent may not run `onetree init
---no-codex-hooks`. Two things it cannot see: a script that an approved hook
-calls may change without a new approval, and `codex exec` runs unchecked while
-onetree's own hooks are not approved, which `doctor` reports.
+--no-codex-hooks`.
+
+What it does not cover:
+- a session started somewhere else that reaches the repo with `cd` or by path:
+  Codex loads hooks for the folder a session starts in, so start it in the repo;
+- a script that an approved hook calls, which may change without a new approval;
+- `codex exec` while onetree's own hooks are not approved. `doctor` reports it.
 
 GitHub Copilot is bound by `~/.copilot/hooks/onetree.json`, which Copilot's
 runtime reads for VS Code's agent mode and the Copilot CLI alike (VS Code runs

@@ -2524,8 +2524,14 @@ cmd_resume() {  # [slug|session] [repo] — list this repo's agent sessions and 
 # with --task, that named worktree of the repo here, guarded or not, print and exec modes too (a launcher's job
 # refuses to start Codex where the repo's own hooks, or onetree's (which would refuse the calls), are off
 launch_codex_hooks() {
-  codex_hooks_ok "$PWD" "" start || die "codex was not started: $(basename "$CODEX_MAIN") ships its own Codex hooks and Codex would not run them: $CODEX_WHY. To fix it, $CODEX_FIX"
-  [[ -z "$CODEX_MAIN" ]] || codex_trusted || die "codex was not started: Codex skips onetree's own hooks until you approve them, and $(basename "$CODEX_MAIN") relies on them (codexHooks). To fix it, run \`command codex\`, type /hooks and approve them"
+  local d=$PWD a ans; CODEX_SHIPS=0
+  while [[ $# -gt 0 ]]; do a=$1; shift   # codex's own option for another folder
+    case "$a" in --) break ;; -C|--cd) [[ $# -gt 0 ]] && { d=$(norm "$1" "$PWD"); shift; } ;; --cd=*) d=$(norm "${a#*=}" "$PWD") ;; -C?*) d=$(norm "${a#-C}" "$PWD") ;; esac
+  done
+  codex_hooks_ok "$d" "" start || die "codex was not started: $(basename "$CODEX_MAIN") ships its own Codex hooks and Codex would not run them: $CODEX_WHY. To fix it, $CODEX_FIX"
+  [[ $CODEX_SHIPS == 1 ]] || return 0
+  ans=$(codex_hooks_list "$(codex_bin)" "$(real "$d")") || die "codex was not started: Codex did not say whether onetree's own hooks are on. Try again; if it stays, run \`onetree doctor\`"
+  jq -e --arg re "$HOOK_RE" '[.hooks[] | select(.source == "user" and (.command // "" | test($re)))] | length > 0 and all(.enabled and .trustStatus == "trusted")' <<<"$ans" >/dev/null || die "codex was not started: Codex skips onetree's own hooks until you approve them, and $(basename "$CODEX_MAIN") relies on them (codexHooks). To fix it, run \`command codex\`, type /hooks and approve them"
 }
 cmd_launch() {
   local task="" agent p x
@@ -2535,11 +2541,11 @@ cmd_launch() {
   case "$agent" in claude|codex|pi|dsh) ;; *) die "launch: claude, codex, pi or dsh, not $agent" ;; esac
   maybe_opportunistic_gc launch
   if [[ -n "$task" ]]; then
-    [[ "$agent" != codex ]] || launch_codex_hooks
+    [[ "$agent" != codex ]] || launch_codex_hooks "$@"
     p=$(cmd_new "$task") || die "launch: no worktree, so $agent was not started"
   else
     case "$agent" in claude) onetree_claude_passthrough "$@" && exec claude "$@" ;; codex) onetree_codex_passthrough "$@" && exec codex "$@" ;; esac
-    [[ "$agent" != codex ]] || launch_codex_hooks
+    [[ "$agent" != codex ]] || launch_codex_hooks "$@"
     guarded_main_of_path "$PWD" >/dev/null || exec "$agent" "$@"
     p=$(ONETREE_CMD=auto cmd_auto "$agent") && [[ -n "$p" ]] || { printf 'onetree: refused to start %s in a guarded main checkout\n' "$agent" >&2; exit 1; }
     # never `claude -w`: that binds the session to the worktree and Claude then refuses any shell it cannot prove stays
@@ -3587,48 +3593,61 @@ codex_parent() {
   return 1
 }
 codex_bin() { codex_parent || command -v codex; }   # the app brings its own, which is not on PATH
-# codex folder -> Codex's own `hooks/list` answer for a session there, as JSON; 1 when none came. A subshell: it holds two pipes open, because
-# the app server leaves unanswered what it had not read when its input closes. 7 s at most: Codex lets a call
-# through when a hook outlives its time limit, 10 s for `onetree session` and 20 for `onetree guard`
+# codex folder -> Codex's own `hooks/list` answer for a session there, as JSON; 1 when none came. A subshell: it holds two pipes open,
+# because the app server leaves unanswered what it had not read when its input closes. About 7 s at most, then it is killed: Codex
+# lets a call through when a hook outlives its time limit, 10 s for `onetree session` and 20 for `onetree guard`
 codex_hooks_list() (
-  local d p line ans=""
-  trap '' PIPE; d=$(mktemp -d) || exit 1; trap 'rm -rf "$d"' EXIT; mkfifo "$d/in" "$d/out" || exit 1
-  ( cd / && bounded 7 "$1" app-server < "$d/in" > "$d/out" 2>/dev/null ) & p=$!
+  local d p line ans="" left t0=$SECONDS
+  trap '' PIPE; d=$(mktemp -d) && d=$(cd "$d" && pwd -P) || exit 1; trap 'rm -rf "$d"' EXIT; mkfifo "$d/in" "$d/out" || exit 1   # absolute: TMPDIR may not be
+  ( cd / && exec "$1" app-server ) < "$d/in" > "$d/out" 2>/dev/null & p=$!
   exec 7> "$d/in" 8< "$d/out"
   { printf '%s\n' '{"id":1,"method":"initialize","params":{"clientInfo":{"name":"onetree","version":"'"$VERSION"'"}}}' '{"method":"initialized"}'
     jq -cn --arg d "$2" '{id: 2, method: "hooks/list", params: {cwds: [$d]}}'; } >&7 2>/dev/null
-  while IFS= read -r -t 7 line <&8; do
+  while left=$((7 - (SECONDS - t0))); (( left > 0 )) && IFS= read -r -t "$left" line <&8; do
     if ans=$(jq -ce 'select(.id == 2) | .result.data[0] | select(.hooks | type == "array")' <<<"$line" 2>/dev/null); then break; fi
     [[ "$line" == *'"id":2,'* ]] && break
   done
-  exec 7>&- 8<&-; wait "$p" 2>/dev/null || true
+  exec 7>&- 8<&-; { kill -9 "$p"; wait "$p"; } 2>/dev/null || true
   [[ -n "$ans" ]] && printf '%s\n' "$ans"
 )
+# main folder codex -> a hash of everything Codex reads for its answer: the config layers from the folder up, the main checkout's,
+# the user's and the machine's, and codex itself
+codex_hooks_key() {
+  local d=$2 h=${CODEX_HOME:-$HOME/.codex} f; local -a fs=("$1/.codex" "$h" /etc/codex)
+  while [[ "$d" == /?* ]]; do fs+=("$d/.codex"); d=${d%/*}; done
+  { printf '%s\n' "$2" "$h" "$3" "$(mtime "$3")"
+    for d in "${fs[@]}"; do for f in "$d/hooks.json" "$d/config.toml" "$d/requirements.toml" "$d/managed_config.toml"; do [[ -f "$f" ]] && { printf '== %s\n' "$f"; cat "$f"; }; done; done; true; } 2>/dev/null | sha256
+}
 # main folder -> CODEX_WHY: empty when Codex runs every hook the repo ships for a session in that folder (0), else what is
-# wrong. 1: they are off. 2: Codex gave no answer. The answer is kept until the hooks, Codex's config or codex itself change
-CODEX_WHY=; CODEX_FIX=; CODEX_MAIN=
+# wrong. 1: they are off. 2: Codex gave no answer. CODEX_SHIPS=1 when the repo ships any
+CODEX_WHY=; CODEX_FIX=; CODEX_MAIN=; CODEX_SHIPS=0
 codex_hooks_check() {
-  local m=$1 dir=$2 f="$1/.codex/hooks.json" int n bin key c ans
-  CODEX_WHY=; CODEX_FIX="run \`command codex\` in $m, accept its trust question, type /hooks and approve what it lists, then start Codex again"
+  local m=$1 dir=$2 f="$1/.codex/hooks.json" int n bin key c ans k="" src on all=0 off=0 mine=0
+  CODEX_WHY=; CODEX_SHIPS=0; CODEX_FIX="run \`command codex\` in $m, accept its trust question, type /hooks and approve what it lists, then start Codex again"
   if [[ ! -f "$f" ]]; then
     int=$(integration "$m"); remotes_resolve "$m"
     git -C "$m" cat-file -e "refs/remotes/$RB/$int:.codex/hooks.json" 2>/dev/null || return 0
-    CODEX_WHY="the main checkout has no .codex/hooks.json, though $RB/$int has one"
+    CODEX_SHIPS=1; CODEX_WHY="the main checkout has no .codex/hooks.json, though $RB/$int has one"
     CODEX_FIX="bring $m up to date (\`onetree park $(basename "$m")\`), then $CODEX_FIX"; return 1
   fi
-  n=$(jq -e '[(.hooks // {})[][] | (.hooks // [])[]] | length' "$f" 2>/dev/null) || { CODEX_WHY="$f cannot be read as hooks"; CODEX_FIX="repair that file"; return 1; }
+  n=$(jq -e 'if type != "object" then error("") else [(.hooks // {} | if type == "object" then .[] else error("") end) | if type == "array" then .[] else error("") end
+    | .hooks | if type == "array" then .[] else error("") end] | length end' "$f" 2>/dev/null) || { CODEX_SHIPS=1; CODEX_WHY="$f cannot be read as hooks"; CODEX_FIX="repair that file"; return 1; }
   [[ "$n" != 0 ]] || return 0
+  CODEX_SHIPS=1
   bin=$(codex_bin) || { CODEX_WHY="there is no codex to ask"; CODEX_FIX="run \`onetree doctor\`"; return 2; }
-  key=$({ printf '%s\n' "$dir" "$bin" "$(mtime "$bin")"; cat "$f" "$m/.codex/config.toml" "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null; true; } | sha256)
-  c="$CACHE/codex-hooks/$(printf '%s' "$dir" | sha256)"
-  if [[ -f "$c" && "$(head -1 "$c")" == "$key" ]]; then CODEX_WHY=$(sed -n 2p "$c")
-  else
+  key=$(codex_hooks_key "$m" "$dir" "$bin"); c="$CACHE/codex-hooks/$(printf '%s' "$dir" | sha256)"
+  # one open for both lines: another session may put its own answer there in between
+  { IFS= read -r k; IFS= read -r CODEX_WHY; } 2>/dev/null < "$c" || true
+  if [[ "$k" != "$key" ]]; then
+    CODEX_WHY=
     ans=$(codex_hooks_list "$bin" "$dir") || { CODEX_WHY="Codex did not say whether they are on"; CODEX_FIX="start Codex again; if it stays, run \`onetree doctor\`"; return 2; }
-    CODEX_WHY=$(jq -r --argjson n "$n" '[.hooks[] | select(.source == "project")] as $h | [$h[] | select(.enabled and (.trustStatus == "trusted" or .trustStatus == "managed"))] as $on
-      | if ($h | length) == 0 then "Codex loads none of them, so it does not trust the main checkout"
-        elif ($on | length) < ($h | length) then ([$h[] | select(.enabled | not)] | length) as $off
-          | "\(($h | length) - ($on | length)) of \($h | length) are " + (if $off > 0 then "switched off or " else "" end) + "not approved, or changed since they were"
-        elif ($h | length) < $n then "Codex loads only \($h | length) of \($n)" else "" end' <<<"$ans") || return 2
+    while IFS=$'\t' read -r on src; do   # every project hook must be on, and the main checkout's file must account for all of its own
+      [[ -n "$on" ]] || continue
+      all=$((all+1)); [[ "$on" == true ]] || off=$((off+1)); [[ "$(realfile "$src")" != "$f" ]] || mine=$((mine+1))
+    done < <(jq -r '.hooks[] | select(.source == "project") | [(.enabled == true and (.trustStatus == "trusted" or .trustStatus == "managed")), .sourcePath] | @tsv' <<<"$ans")
+    if [[ $all == 0 ]]; then CODEX_WHY="Codex loads none of them: it does not trust the main checkout, or cannot read them"
+    elif [[ $off != 0 ]]; then CODEX_WHY="$off of $all are switched off, not approved, or changed since they were"
+    elif [[ $mine -lt $n ]]; then CODEX_WHY="Codex loads only $mine of the $n in $f"; CODEX_FIX="run \`command codex\` in $m, look at its warnings about hooks, and repair that file"; fi
     { mkdir -p "${c%/*}" && printf '%s\n%s\n' "$key" "$CODEX_WHY" > "$c.$$" && mv -f "$c.$$" "$c"; } 2>/dev/null || rm -f "$c.$$" 2>/dev/null
   fi
   [[ -z "$CODEX_WHY" ]]
@@ -3643,9 +3662,9 @@ codex_hooks_ok() {
   [[ "$3" == start && -n "$mark" ]] && rm -f "$mark"
   codex_hooks_check "$m" "$(real "$1")" || st=$?
   CODEX_MAIN=$m
-  if [[ $st == 1 && -n "$mark" ]]; then { mkdir -p "${mark%/*}" && : > "$mark"; } 2>/dev/null || true
+  if [[ -n "$mark" && ( $st == 1 || ( $st == 2 && "$3" == start ) ) ]]; then { mkdir -p "${mark%/*}" && : > "$mark"; } 2>/dev/null || true
   elif [[ $st == 0 && -n "$mark" && -f "$mark" ]]; then
-    st=1; CODEX_WHY="they are approved now, but this session started without them"; CODEX_FIX="start Codex again (\`codex resume\` keeps the conversation)"
+    st=1; CODEX_WHY="they are approved now, but were not, or could not be checked, when this session started"; CODEX_FIX="start Codex again (\`codex resume\` keeps the conversation)"
   fi
   return "$st"
 }
@@ -4271,7 +4290,7 @@ _onetree_self() {
           *) repo=$a ;;
         esac
       done
-      if [[ $off == 0 && $choff == 1 ]] && m=$(_onetree_target "$dir" "$repo"); then _hit "$SELF_OFF: onetree init --no-codex-hooks" "$m"; return 0; fi
+      if [[ $choff == 1 ]] && m=$(_onetree_target "$dir" "$repo"); then _hit "$SELF_OFF: onetree init --no-codex-hooks" "$m"; return 0; fi
       [[ $off == 1 ]] || return 1 ;;
     *) return 1 ;;
   esac

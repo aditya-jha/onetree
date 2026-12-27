@@ -471,7 +471,7 @@ export const GUARD_RULES = [
   "a write",
   "turning the guard off: onetree uninstall",
   "turning the guard off: onetree unregister",
-  "turning the guard off: onetree init --no-guard",
+  "turning the guard off: onetree init --no-guard", "turning the guard off: onetree init --no-codex-hooks",
   "changing onetree settings: git config onetree.*",
   "changing onetree settings: onetree's config file",
   "changing onetree settings: production marker",

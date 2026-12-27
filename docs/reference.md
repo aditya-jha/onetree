@@ -51,6 +51,7 @@ when run from a git clone that is not at a release tag.
 | `stale` | `24` | hours before gc may remove a clean worktree with no merged PR: one whose closed PR has every commit pushed, or one with nothing beyond the integration branch |
 | `writable` | none | gitignored local state by name: repo-relative paths, `d/` for a directory. A missing entry is created when the mirror is locked; with `lockIgnored`, only these stay writable |
 | `lockIgnored` | `false` | lock gitignored paths in a guarded mirror too, except what `writable` lists |
+| `codexHooks` | `false` | refuse a Codex session's commands and edits while Codex is not running the hooks the repo ships in `.codex/hooks.json` ([below](#codex-hooks-a-repo-ships)) |
 | `remote` | `upstream` if it is another repo than `origin`, else `origin` | the base remote: where the integration branch lives and PRs are opened, merged and looked up. Per clone |
 | `pushRemote` | git's `remote.pushDefault`, else `origin` when it exists, else the base remote | where feature branches are pushed. Per clone |
 | `ghUser` | gh's active account | the `gh auth login` account onetree's `gh` calls for this repo use (`gh auth token --user`), without switching the active one. Per clone |
@@ -495,6 +496,39 @@ says nothing (`pnpm dsh web` is `node … apps/cli/src/bin.ts`), a guard call is
 dsh's because the plugin says so, and a shell command is dsh's because dsh
 gives it `DSH_SESSION_ID`. That id also binds a worktree made by `onetree new`
 to the dsh session, so a later refusal names it.
+
+### Codex hooks a repo ships
+
+A repo can ship its own Codex hooks in `.codex/hooks.json`, a guard for its
+commands for example. Codex runs them only while the main checkout is trusted
+and each hook is approved there with `/hooks`; its worktrees use the main
+checkout's file and approvals. Otherwise Codex skips them, mostly without a
+word, and any change to a hook that reaches the main checkout has to be
+approved again.
+
+`onetree init --codex-hooks` (`codexHooks = true`) makes that visible in a
+registered repo. While a hook the repo ships is untrusted, changed, switched
+off or missing, `onetree guard` refuses every command and edit of a Codex
+session there, `codex exec` included, and says what the user has to do.
+`onetree launch codex` does not start, and `onetree doctor` fails and names the
+repo. A repo without a hooks file is left alone, unless the integration branch
+has one that the main checkout lacks.
+
+onetree asks Codex itself (`codex app-server`, `hooks/list`) and keeps the
+answer until a file it is based on or Codex changes. No answer within 7 seconds
+counts as a refusal, and the next call asks again. An open session does not notice an approval given in another one, so a session that began
+without the hooks, or could not check them, stays refused until Codex is started
+again; `codex resume` keeps the conversation.
+
+onetree never approves a hook: whoever can approve one can approve what it just
+changed, so that stays with the user, and an agent may not run `onetree init
+--no-codex-hooks`.
+
+What it does not cover:
+- a session started somewhere else that reaches the repo with `cd` or by path:
+  Codex loads hooks for the folder a session starts in, so start it in the repo;
+- a script that an approved hook calls, which may change without a new approval;
+- `codex exec` while onetree's own hooks are not approved. `doctor` reports it.
 
 GitHub Copilot is bound by `~/.copilot/hooks/onetree.json`, which Copilot's
 runtime reads for VS Code's agent mode and the Copilot CLI alike (VS Code runs

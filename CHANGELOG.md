@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Codex runs the hooks a repo ships in `.codex/hooks.json` only while the user
+  has approved them, and otherwise skips them, mostly without a word: after a
+  merge that changed a repo's command guard, sessions ran without it (#83).
+  `onetree init --codex-hooks` (`codexHooks = true`) now refuses a Codex
+  session's commands and edits there until the hooks run, with what to do about
+  it. `onetree launch codex` does not start, and `onetree doctor` fails.
+
 - The rules `onetree install` writes into each agent's instructions are 27%
   shorter (6,469 characters to 4,708). `onetree update` or `onetree install`
   puts the new text in place.

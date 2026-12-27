@@ -2523,15 +2523,18 @@ cmd_resume() {  # [slug|session] [repo] — list this repo's agent sessions and 
 # [--task <slug>] <agent> [args…] — become the agent (exec) where it should run: in a guarded mirror, a fresh worktree;
 # with --task, that named worktree of the repo here, guarded or not, print and exec modes too (a launcher's job
 # refuses to start Codex where the repo's own hooks, or onetree's (which would refuse the calls), are off
+# base early|late args…: base is the folder Codex starts in. Before a worktree is made (early) a relative --cd cannot be judged; late judges only that
 launch_codex_hooks() {
-  local d=$PWD a ans; CODEX_SHIPS=0
-  while [[ $# -gt 0 ]]; do a=$1; shift   # codex's own option for another folder
-    case "$a" in --) break ;; -C|--cd) [[ $# -gt 0 ]] && { d=$(norm "$1" "$PWD"); shift; } ;; --cd=*) d=$(norm "${a#*=}" "$PWD") ;; -C?*) d=$(norm "${a#-C}" "$PWD") ;; esac
+  local base=$1 when=$2 d a ans rel=0; shift 2; CODEX_SHIPS=0; d=$base
+  while [[ $# -gt 0 ]]; do a=$1; shift; ans=   # codex's own option for another folder
+    case "$a" in --) break ;; -C|--cd) [[ $# -gt 0 ]] && { ans=$1; shift; } ;; --cd=*) ans=${a#*=} ;; -C?*) ans=${a#-C} ;; esac
+    case "$ans" in "") ;; /*) d=$ans; rel=0 ;; *) d=$base/$ans; rel=1 ;; esac
   done
+  case "$when:$rel" in early:1|late:0) return 0 ;; esac
   codex_hooks_ok "$d" "" start || die "codex was not started: $(basename "$CODEX_MAIN") ships its own Codex hooks and Codex would not run them: $CODEX_WHY. To fix it, $CODEX_FIX"
   [[ $CODEX_SHIPS == 1 ]] || return 0
   ans=$(codex_hooks_list "$(codex_bin)" "$(real "$d")") || die "codex was not started: Codex did not say whether onetree's own hooks are on. Try again; if it stays, run \`onetree doctor\`"
-  jq -e --arg re "$HOOK_RE" '[.hooks[] | select(.source == "user" and (.command // "" | test($re)))] | length > 0 and all(.enabled and .trustStatus == "trusted")' <<<"$ans" >/dev/null || die "codex was not started: Codex skips onetree's own hooks until you approve them, and $(basename "$CODEX_MAIN") relies on them (codexHooks). To fix it, run \`command codex\`, type /hooks and approve them"
+  jq -e --arg re "$HOOK_RE" '[.hooks[] | select(.source == "user" and .enabled and .trustStatus == "trusted" and (.command // "" | test($re))) | .eventName] | contains(["preToolUse", "sessionStart"])' <<<"$ans" >/dev/null || die "codex was not started: Codex skips onetree's own hooks until you approve them, and $(basename "$CODEX_MAIN") relies on them (codexHooks). To fix it, run \`command codex\`, type /hooks and approve them"
 }
 cmd_launch() {
   local task="" agent p x
@@ -2541,17 +2544,18 @@ cmd_launch() {
   case "$agent" in claude|codex|pi|dsh) ;; *) die "launch: claude, codex, pi or dsh, not $agent" ;; esac
   maybe_opportunistic_gc launch
   if [[ -n "$task" ]]; then
-    [[ "$agent" != codex ]] || launch_codex_hooks "$@"
+    [[ "$agent" != codex ]] || launch_codex_hooks "$PWD" early "$@"
     p=$(cmd_new "$task") || die "launch: no worktree, so $agent was not started"
   else
     case "$agent" in claude) onetree_claude_passthrough "$@" && exec claude "$@" ;; codex) onetree_codex_passthrough "$@" && exec codex "$@" ;; esac
-    [[ "$agent" != codex ]] || launch_codex_hooks "$@"
-    guarded_main_of_path "$PWD" >/dev/null || exec "$agent" "$@"
+    [[ "$agent" != codex ]] || launch_codex_hooks "$PWD" early "$@"
+    guarded_main_of_path "$PWD" >/dev/null || { [[ "$agent" != codex ]] || launch_codex_hooks "$PWD" late "$@"; exec "$agent" "$@"; }
     p=$(ONETREE_CMD=auto cmd_auto "$agent") && [[ -n "$p" ]] || { printf 'onetree: refused to start %s in a guarded main checkout\n' "$agent" >&2; exit 1; }
     # never `claude -w`: that binds the session to the worktree and Claude then refuses any shell it cannot prove stays
     # inside it (#52)
     [[ "$agent" == claude ]] && claude_trust_root "$PWD"
   fi
+  [[ "$agent" != codex ]] || launch_codex_hooks "$p" late "$@"
   # exec keeps this pid: the agent it becomes owns the worktree, before it knows its own session id
   own_tree "$p" "" "$$" "$(ps -o lstart= -p "$$" 2>/dev/null | tr -s ' ' || true)"
   printf 'onetree: %s runs in %s\n' "$agent" "$p" >&2
@@ -3630,7 +3634,7 @@ codex_hooks_check() {
     CODEX_SHIPS=1; CODEX_WHY="the main checkout has no .codex/hooks.json, though $RB/$int has one"
     CODEX_FIX="bring $m up to date (\`onetree park $(basename "$m")\`), then $CODEX_FIX"; return 1
   fi
-  n=$(jq -e 'if type != "object" then error("") else [(.hooks // {} | if type == "object" then .[] else error("") end) | if type == "array" then .[] else error("") end
+  n=$(jq -e 'if type != "object" then error("") else [(if has("hooks") then .hooks else {} end | if type == "object" then .[] else error("") end) | if type == "array" then .[] else error("") end
     | .hooks | if type == "array" then .[] else error("") end] | length end' "$f" 2>/dev/null) || { CODEX_SHIPS=1; CODEX_WHY="$f cannot be read as hooks"; CODEX_FIX="repair that file"; return 1; }
   [[ "$n" != 0 ]] || return 0
   CODEX_SHIPS=1
@@ -3643,7 +3647,7 @@ codex_hooks_check() {
     ans=$(codex_hooks_list "$bin" "$dir") || { CODEX_WHY="Codex did not say whether they are on"; CODEX_FIX="start Codex again; if it stays, run \`onetree doctor\`"; return 2; }
     while IFS=$'\t' read -r on src; do   # every project hook must be on, and the main checkout's file must account for all of its own
       [[ -n "$on" ]] || continue
-      all=$((all+1)); [[ "$on" == true ]] || off=$((off+1)); [[ "$(realfile "$src")" != "$f" ]] || mine=$((mine+1))
+      all=$((all+1)); [[ "$on" == true ]] || off=$((off+1)); [[ "$(realfile "$src")" != "$(realfile "$f")" ]] || mine=$((mine+1))
     done < <(jq -r '.hooks[] | select(.source == "project") | [(.enabled == true and (.trustStatus == "trusted" or .trustStatus == "managed")), .sourcePath] | @tsv' <<<"$ans")
     if [[ $all == 0 ]]; then CODEX_WHY="Codex loads none of them: it does not trust the main checkout, or cannot read them"
     elif [[ $off != 0 ]]; then CODEX_WHY="$off of $all are switched off, not approved, or changed since they were"
@@ -3662,6 +3666,9 @@ codex_hooks_ok() {
   [[ "$3" == start && -n "$mark" ]] && rm -f "$mark"
   codex_hooks_check "$m" "$(real "$1")" || st=$?
   CODEX_MAIN=$m
+  if [[ $st == 0 && $CODEX_SHIPS == 1 && -n "$mark" ]] && ! { mkdir -p "${mark%/*}" && [[ -w "${mark%/*}" ]]; } 2>/dev/null; then
+    CODEX_WHY="onetree cannot write to ${mark%/*}, where it notes sessions that began without them"; CODEX_FIX="make that folder writable"; return 2
+  fi
   if [[ -n "$mark" && ( $st == 1 || ( $st == 2 && "$3" == start ) ) ]]; then { mkdir -p "${mark%/*}" && : > "$mark"; } 2>/dev/null || true
   elif [[ $st == 0 && -n "$mark" && -f "$mark" ]]; then
     st=1; CODEX_WHY="they are approved now, but were not, or could not be checked, when this session started"; CODEX_FIX="start Codex again (\`codex resume\` keeps the conversation)"

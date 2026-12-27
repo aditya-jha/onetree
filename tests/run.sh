@@ -826,7 +826,7 @@ eq "doctor: Codex trusts onetree's hooks only while every saved hash matches; a 
 # ---- a repo's own Codex hooks (onetree.codexHooks, #83): a stub codex answers hooks/list from $CH.answer and logs each start
 CH=$TMP/ch; git clone -q origin.git "$CH" 2>/dev/null; $ONETREE init --no-guard --codex-hooks "$CH" >/dev/null 2>&1; mkdir -p "$CH/.codex" "$TMP/chbin" "$HOME/.codex"
 printf '%s\n' '#!/bin/sh' 'echo x >> "'"$CH"'.log"' 'while read -r l; do case "$l" in *hooks/list*) cat "'"$CH"'.answer"; exit ;; esac; done' > "$TMP/chbin/codex"; chmod +x "$TMP/chbin/codex"
-ch_answer() { jq -cn --argjson h "$1" --argjson own "${2:-false}" '{id: 2, result: {data: [{hooks: ([{source: "user", command: "/x/onetree guard", enabled: $own, trustStatus: "trusted"}] + $h)}]}}' > "$CH.answer"; }
+ch_answer() { jq -cn --argjson h "$1" --argjson own "${2:-false}" '{id: 2, result: {data: [{hooks: ([{source: "user", eventName: "sessionStart", command: "/x/onetree session", enabled: true, trustStatus: "trusted"}, {source: "user", eventName: "preToolUse", command: "/x/onetree guard", enabled: $own, trustStatus: "trusted"}] + $h)}]}}' > "$CH.answer"; }
 ch_hook() { printf '{"source":"project","enabled":%s,"trustStatus":"%s","sourcePath":"%s/hooks.json"}' "$1" "$2" "${3:-$CH/.codex}"; }
 ch_file() { mkdir -p "$CH/.codex"; jq -n --arg c "$1" '{hooks: {PreToolUse: [{matcher: "Bash", hooks: [{type: "command", command: $c}]}]}}' > "$CH/.codex/hooks.json"; }   # a new command each time, so no kept answer is used
 ch_call() { jq -nc --arg s "$1" --arg d "$CH" --arg t "${2-/x/.codex/s.jsonl}" --arg src "${3:-}" '{session_id: $s, cwd: $d, transcript_path: $t, tool_name: "Bash", tool_input: {command: "ls"}, source: $src}'; }
@@ -859,14 +859,17 @@ ch_file "echo stuck"; ch_call sx > "$CH.in"; t=$SECONDS; a=$(cd "$CH" && TMPDIR=
 ch_file "echo stuck2"; echo '{"method":"x"}' > "$CH.answer"; b=$(PATH=$TMP/chstuck:$PATH ONETREE_NO_EVENTS=1 $ONETREE guard < "$CH.in" >/dev/null 2>&1 || echo refused); t=$((SECONDS - t)); ch_answer "[$(ch_hook true trusted)]"
 eq "codexHooks: a codex that never ends, or never answers, is given up on in time, with a relative TMPDIR too, and leaves nothing behind" "$a $b $([[ $t -lt 14 ]] && echo soon || echo "$t s") $(ls "$CH/reltmp" | wc -l | tr -d ' ')" "runs refused soon 0"
 rmdir "$CH/reltmp"
-a=""; for b in '{x' null '{"hooks":{"PreToolUse":[{"matcher":"Bash"}]}}' '{"hooks":{}}'; do printf '%s' "$b" > "$CH/.codex/hooks.json"; n=$((n+1)); a+="$(ch_is "sy$n") "; done; rm "$CH/.codex/hooks.json"; b=$(ch_is sz)
+a=""; for b in '{x' null '{"hooks":null}' '{"hooks":false}' '{"hooks":{"PreToolUse":[{"matcher":"Bash"}]}}' '{"hooks":{}}'; do printf '%s' "$b" > "$CH/.codex/hooks.json"; n=$((n+1)); a+="$(ch_is "sy$n") "; done; rm "$CH/.codex/hooks.json"; b=$(ch_is sz)
 ( cd "$CH" && git checkout -q -b ch-hooks && ch_file "echo up" && git add -f .codex && git commit -qm hooks && git update-ref refs/remotes/origin/main HEAD && git checkout -q main )
-eq "codexHooks: an unreadable hooks file refuses; a repo with none is left alone, until the integration branch has one the main checkout lacks" "$a$b $(ch_is sw) $(grep -c 'though origin/main has one' "$CH.err")" "refused refused refused runs runs refused 1"
+eq "codexHooks: an unreadable hooks file refuses; a repo with none is left alone, until the integration branch has one the main checkout lacks" "$a$b $(ch_is sw) $(grep -c 'though origin/main has one' "$CH.err")" "refused refused refused refused refused runs runs refused 1"
 ch_file "echo late"; ch_answer "[$(ch_hook true untrusted)]"; a=$(ch_is s-open); ch_file "echo late2"; ch_answer "[$(ch_hook true trusted)]"
 b=$(ch_is s-open); ch_call s-open /x/.codex/s.jsonl compact | PATH=$TMP/chbin:$PATH $ONETREE session >/dev/null 2>&1; c=$(ch_is s-open)
 ch_call s-open /x/.codex/s.jsonl resume | PATH=$TMP/chbin:$PATH $ONETREE session >/dev/null 2>&1
 eq "codexHooks: a session that began without the hooks stays refused after an approval elsewhere, through a compaction, until Codex starts it again" "$a $b $c $(ch_is s-open)" "refused refused refused runs"
 ch_file "echo none2"; echo '{"id":2,"error":{}}' > "$CH.answer"; ch_call s-unk /x/.codex/s.jsonl startup | PATH=$TMP/chbin:$PATH $ONETREE session >/dev/null 2>&1; ch_answer "[$(ch_hook true trusted)]"
+mkdir -p "$TMP/chro"; chmod a-w "$TMP/chro"; a=$(ONETREE_SESSIONS=$TMP/chro ch_is s-ro)
+mv "$CH/.codex" "$CH/realcodex"; ln -s realcodex "$CH/.codex"; ch_file "echo link"; ch_answer "[$(ch_hook true trusted "$CH/realcodex")]"; b=$(ch_is s-link); rm "$CH/.codex"; mv "$CH/realcodex" "$CH/.codex"; ch_answer "[$(ch_hook true trusted)]"
+eq "codexHooks: refused when a session cannot be marked; a symlinked .codex is the same file" "$a $b" "refused runs"
 eq "codexHooks: so does one whose hooks could not be checked when it began" "$(ch_is s-unk)" "refused"
 ch_file "echo off"; ch_answer "[$(ch_hook true untrusted)]"
 has "codexHooks: a starting session is told first that its calls will be refused" "$(ch_call s-new /x/.codex/s.jsonl startup | PATH=$TMP/chbin:$PATH $ONETREE session 2>/dev/null)" 'ch ships its own Codex hooks and Codex is not running them'
@@ -885,6 +888,13 @@ eq "codexHooks: doctor fails, and launch does not start Codex, while the repo's 
 mkdir -p "$TMP/chplain"; git -C "$TMP/chplain" init -q; ch_launch() { ( cd "$1" && shift && PATH=$TMP/chbin:$PATH $ONETREE launch codex "$@" </dev/null >/dev/null 2>&1 ) && printf starts || printf stops; }   # folder args…
 a=$(ch_launch "$TMP/chplain" --cd "$CH"); ch_answer "[$(ch_hook true trusted)]" true; b=$(ch_launch "$CH"); ch_answer "[$(ch_hook true untrusted)]" true; ch_file "echo cd"
 c=$(ch_launch "$CH" -C "$TMP/chplain"); d=$(ch_launch "$TMP/chplain" -C "$CH"); git -C "$CH" update-ref refs/remotes/origin/main main; rm "$CH/.codex/hooks.json"; ch_answer '[]'
+CHQ="$TMP/Adi's ch"; git clone -q origin.git "$CHQ" 2>/dev/null; mkdir "$CHQ/.codex"; echo .codex >> "$CHQ/.git/info/exclude"; printf "{x" > "$CHQ/.codex/hooks.json"; $ONETREE init --guard --codex-hooks --root "$TMP/chw" "$CHQ" >/dev/null 2>&1   # its hooks are off
+ln -s "$TMP/chplain" "$TMP/sib"   # ../sib from the main checkout is another repo, from its worktree a worktree of it
+$ONETREE new sib "$CHQ" >/dev/null 2>&1
+e="$(ch_launch "$TMP/chplain" --cd "$CHQ") $( ( cd "$CHQ" && PATH=$TMP/chbin:$PATH $ONETREE launch --task other codex --cd ../sib </dev/null >/dev/null 2>&1 ) && echo starts || echo stops)"
+f=$(ch_own() { jq -cn '{id: 2, result: {data: [{hooks: [{source: "user", eventName: "sessionStart", command: "/x/onetree session", enabled: true, trustStatus: "trusted"}, {source: "project", enabled: true, trustStatus: "trusted", sourcePath: $f}]}]}}' --arg f "$CH/.codex/hooks.json" > "$CH.answer"; }; ch_file "echo own"; ch_own; ch_launch "$CH"); rm "$CH/.codex/hooks.json"; ch_answer '[]'
+eq "codexHooks: launch stops for a folder with an apostrophe, for a relative --cd as Codex will read it, and when Codex dropped onetree's guard" "$e $f" "stops stops stops"
+$ONETREE unregister "$CHQ" >/dev/null 2>&1
 eq "codexHooks: launch judges the folder --cd names, starts when all is on, and leaves a repo that ships no hooks alone" "$a $b $c $d $(ch_launch "$CH")" "stops starts starts stops starts"
 guard_table "codexHooks: an agent may switch the check on, not off" "$CH" allow "$ONETREE init --codex-hooks" 'block~turning the guard off' "onetree init --no-codex-hooks" block "onetree init --no-guard --no-codex-hooks"
 $ONETREE unregister "$CH" >/dev/null 2>&1; rm -rf "$HOME/.codex"

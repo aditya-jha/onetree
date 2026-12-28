@@ -36,6 +36,10 @@
   `gh` account is active. With no `ghUser` set, onetree now asks as the repo's
   owner when that account is logged in, so gc removes its merged worktrees.
 
+- `onetree doctor` no longer fails "scheduled gc covered all registered repos"
+  after a good run, when the terminal's locale sorts the repo paths in another
+  order than the scheduled job does.
+
 ## 1.4.0 (2026-12-22)
 
 - In the Claude desktop app, a session that moved into a worktree with

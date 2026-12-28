@@ -2193,6 +2193,11 @@ eq "gc --all: a registry parse failure is surfaced" "$rc $json $(grep -Fc "$TMP/
 git config -f "$ONETREE_CONFIG" --replace-all onetree.repo "$MAIN"
 $ONETREE gc --all >/dev/null
 eq "doctor: a successful interactive gc cannot mask a failed scheduled run" "$(gc_health)" '[false]'
+# launchd runs gc without a locale, a terminal has one, and the two sort upper and lower case differently
+for r in Zebra apple; do git clone -q origin.git "$TMP/$r"; git config -f "$ONETREE_CONFIG" --add onetree.repo "$TMP/$r"; done
+LC_ALL=C ONETREE_SCHEDULED=1 $ONETREE gc --all >/dev/null
+eq "doctor: a scheduled run is healthy when the terminal's locale sorts the registry in another order" "$(LC_ALL=en_US.UTF-8 gc_health)" '[true]'
+git config -f "$ONETREE_CONFIG" --unset-all onetree.repo; git config -f "$ONETREE_CONFIG" --add onetree.repo "$MAIN"
 $ONETREE init --guard "$MAIN" >/dev/null
 ONETREE_SCHEDULED=1 $ONETREE gc --all >/dev/null
 eq "scheduled gc: parking a guarded mirror still records the run and restores doctor health" \

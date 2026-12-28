@@ -32,6 +32,10 @@
 - The session-start message and `onetree snippet` said that `onetree info`
   prints the rules. It does not; they now name `onetree snippet`.
 
+- PR states no longer read UNKNOWN for a private repo of your own while another
+  `gh` account is active. With no `ghUser` set, onetree now asks as the repo's
+  owner when that account is logged in, so gc removes its merged worktrees.
+
 ## 1.4.0 (2026-12-22)
 
 - In the Claude desktop app, a session that moved into a worktree with

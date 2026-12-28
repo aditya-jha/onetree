@@ -925,7 +925,11 @@ export GH_DATA=$TMP/ghdata; mkdir -p "$GH_DATA"
 cat > "$TMP/bin/gh" <<'GH'
 #!/bin/sh
 echo "$* tok=${GH_TOKEN:-}" >> "$GH_LOG"
-if [ "$1 $2" = "auth token" ]; then user=""; [ "$3" = "--user" ] && user=$4; echo "tok-${user:-active}"; exit 0; fi
+if [ "$1 $2" = "auth token" ]; then
+  user=""; [ "$3" = "--user" ] && user=$4
+  case " active ${GH_USERS:-dev-org} " in *" ${user:-active} "*) echo "tok-${user:-active}"; exit 0 ;; esac
+  echo "no oauth token found for github.com account $user" >&2; exit 1
+fi
 [ -n "$GH_FAIL" ] && { echo "GraphQL: Could not resolve to a Repository" >&2; exit 1; }
 head=""; q="."; limit=100; prev=""
 for a in "$@"; do case "$prev" in --head) head=$a ;; -q) q=$a ;; --limit) limit=$a ;; esac; prev=$a; done
@@ -1015,10 +1019,18 @@ eq "fork: park pulls the integration branch from upstream, and says it fast-forw
 json_is "doctor: the fork's remotes resolve" "$(doctor_json)" '.checks | map(select(.name | test("remotes of .*fork-clone resolve \\(base upstream, push origin\\)"))) | .[0].ok == true'
 $ONETREE init --no-guard "$FK" >/dev/null 2>&1
 
-# the gh account: onetree.ghUser makes onetree's gh calls for this repo use that account's token, without switching gh's active account
+# the gh account with no onetree.ghUser: the base repo's owner when logged in, else gh's active account; a GH_TOKEN the caller set stays
+gh_as() {  # logged-in accounts, GH_TOKEN -> the token the PR lookup ran with, and the account info names
+  GH_USERS=$1 GH_TOKEN=$2 GITHUB_TOKEN='' $ONETREE ls --json --fresh "$FK" >/dev/null
+  echo "$(grep -F 'pr list -R acme/app --head feature/fork-b' "$GH_LOG" | tail -1 | sed 's/.* tok=/tok=/') $(GH_USERS=$1 GH_TOKEN=$2 GITHUB_TOKEN='' $ONETREE info --json "$FK" | jq -c .remotes.ghUser)"
+}
+eq "gh account: the base repo's owner is asked when that account is logged in" "$(gh_as "other acme" "")" 'tok=tok-acme {"login":"acme","source":"repo-owner"}'
+eq "gh account: gh's active account is asked when the owner is not logged in" "$(gh_as "other" "")" 'tok= {"login":null,"source":"default"}'
+eq "gh account: a GH_TOKEN the caller set is not replaced" "$(gh_as "acme" "mine")" 'tok=mine {"login":null,"source":"default"}'
+# onetree.ghUser makes onetree's gh calls for this repo use that account's token, without switching gh's active account
 $ONETREE init --gh-user dev-org "$FK" >/dev/null 2>&1
-$ONETREE ls --json --fresh "$FK" >/dev/null
-eq "fork: with ghUser, gh runs with that account's token, and info shows the account" "$(grep -F 'pr list -R acme/app --head feature/fork-b' "$GH_LOG" | tail -1 | grep -c 'tok=tok-dev-org$') $($ONETREE info --json "$FK" | jq -c .remotes.ghUser)" '1 {"login":"dev-org","source":"local"}'
+GH_USERS="acme dev-org" $ONETREE ls --json --fresh "$FK" >/dev/null
+eq "fork: with ghUser, gh runs with that account's token even when the owner is logged in, and info shows the account" "$(grep -F 'pr list -R acme/app --head feature/fork-b' "$GH_LOG" | tail -1 | grep -c 'tok=tok-dev-org$') $($ONETREE info --json "$FK" | jq -c .remotes.ghUser)" '1 {"login":"dev-org","source":"local"}'
 has_all "fork: the snippet reads the integration branch from upstream, says where to push and where the PR opens, with the account, and which branch to merge once pushed" "$($ONETREE snippet "$FK")" \
   'read `upstream/nodejs` via `git fetch upstream` \+ `git show`' \
   'push the branch to `origin` \(a bare `git push -u` does\) and open the PR on `acme/app` into `nodejs`' \

@@ -54,7 +54,7 @@ when run from a git clone that is not at a release tag.
 | `codexHooks` | `false` | refuse a Codex session's commands and edits while Codex is not running the hooks the repo ships in `.codex/hooks.json` ([below](#codex-hooks-a-repo-ships)) |
 | `remote` | `upstream` if it is another repo than `origin`, else `origin` | the base remote: where the integration branch lives and PRs are opened, merged and looked up. Per clone |
 | `pushRemote` | git's `remote.pushDefault`, else `origin` when it exists, else the base remote | where feature branches are pushed. Per clone |
-| `ghUser` | gh's active account | the `gh auth login` account onetree's `gh` calls for this repo use (`gh auth token --user`), without switching the active one. Per clone |
+| `ghUser` | the base repo's owner if that account is logged in to `gh`, else gh's active account | the `gh auth login` account onetree's `gh` calls for this repo use (`gh auth token --user`), without switching the active one. Per clone |
 
 `remote`, `pushRemote` and `ghUser` differ between clones (a teammate may call
 the canonical remote `origin`, and a GitHub login is personal), so onetree
@@ -188,9 +188,10 @@ In a fork clone:
   no network call when gh has no token, and never fails init.
 
 Remote URLs can be SSH host aliases (`git@github-work:acme/app.git`, for a
-second GitHub account); onetree reads `owner/repo` from them. If that account
-isn't gh's active one, `onetree init --gh-user <login>` makes onetree's PR
-lookups for this repo use it. `onetree init` says when gh can't see the
+second GitHub account); onetree reads `owner/repo` from them. When `owner` is
+one of your `gh auth login` accounts, onetree's PR lookups use it, active or not
+(a `GH_TOKEN` you set yourself stays). For a repo of an organization that only
+another of your accounts can see, `onetree init --gh-user <login>` picks it. `onetree init` says when gh can't see the
 canonical repo at all.
 
 ## Writable local state

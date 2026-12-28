@@ -115,7 +115,7 @@ mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; 
 gc_mode() { local m; m=$(gcfg onetree.gcMode || true); printf '%s\n' "${m:-scheduled}"; }
 gc_mode_valid() { case "$1" in scheduled|opportunistic) return 0 ;; *) return 1 ;; esac; }
 gc_registry_hash() {
-  { git config -f "$CFG" --get-all onetree.repo 2>/dev/null || true; } | sed '/^$/d' | sort | cksum | awk '{print $1 ":" $2}'
+  { git config -f "$CFG" --get-all onetree.repo 2>/dev/null || true; } | sed '/^$/d' | LC_ALL=C sort | cksum | awk '{print $1 ":" $2}'   # C: launchd has no locale, a terminal has one
 }
 clone_dir() { cp -Rc "$1" "$2" 2>/dev/null || cp -R --reflink=auto "$1" "$2" 2>/dev/null || cp -R "$1" "$2"; }  # APFS / btrfs / xfs reflink when available
 tilde() { local p=$1; p=${p/#\~/$HOME}; p=${p/#\$HOME/$HOME}; printf '%s' "$p"; }

@@ -103,7 +103,8 @@ setting, push only) or `default`. `slug` is what `gh -R` is given: `owner/repo`
 (also behind an SSH host alias), `host/owner/repo` on another host, or a local
 path for a local remote; null when the remote has no URL. `ghUser.login` is the
 `gh auth login` account onetree's gh calls for this repo use, null for gh's active
-account. These keys are per clone, so onetree never reads them from a committed
+account; its `source` is `local`, `global`, `repo-owner` (not set, and the base
+repo's owner is logged in) or `default`. These keys are per clone, so onetree never reads them from a committed
 `.onetree`; `ignoredFromFile` lists the ones a `.onetree` tried to set. `writable.paths`
 is the local state listed by name (`d/` is a directory); `onetree doctor` checks
 that each is untracked and ignored. In a guarded mirror every gitignored path

@@ -224,13 +224,21 @@ pr_owner() {
   [[ "$o" =~ ^[a-z0-9._-]+$ ]] && printf '%s' "$o"
   return 0
 }
-GHT=; GHT_MAIN=
-# main — GHT: the token of this repo's onetree.ghUser (gh auth token reads it locally), so gh asks as that account;
-# empty: gh's active account
+GHT=; GHU=; GHU_SRC=default; GHT_MAIN=
+# main — GHU: the account gh asks as for this repo, GHU_SRC where it came from, GHT its token (gh auth token reads it
+# locally). onetree.ghUser first; else the base repo's owner when that account is logged in, because gh's active account
+# may not see a private repo of another one; empty: gh's active account, or the GH_TOKEN the caller set
 gh_env() {
   [[ "$GHT_MAIN" == "$1" ]] && return 0
-  GHT=; GHT_MAIN=$1
-  if cfg_find_clone ghUser "$1"; then GHT=$(gh auth token --user "$CFG_VAL" 2>/dev/null) || GHT=; fi
+  local slug; GHT=; GHU=; GHU_SRC=default; GHT_MAIN=$1
+  if cfg_find_clone ghUser "$1"; then
+    GHU=$CFG_VAL; GHU_SRC=$CFG_SRC; GHT=$(gh auth token --user "$GHU" 2>/dev/null) || GHT=; return 0
+  fi
+  [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] || return 0
+  slug=$(gh_slug "$1"); [[ "$slug" =~ ^[A-Za-z0-9_-]+/[^/]+$ ]] || return 0   # github.com only; not a path or another host
+  if GHT=$(gh auth token --user "${slug%/*}" --hostname github.com 2>/dev/null) && [[ -n "$GHT" ]]; then
+    GHU=${slug%/*}; GHU_SRC="repo-owner"
+  else GHT=; fi
   return 0
 }
 ghx() {   # gh, as gh_env chose; an interactive cleanup may not hold the caller on a stuck network
@@ -815,7 +823,7 @@ integration_hint() {
   f="$CACHE/bases/$(cache_key "$slug")"
   if ! bases=$(cache_get "$f" "$PR_TTL"); then
     if ! bases=$(ghx pr list -R "$slug" --state merged --limit 50 --json baseRefName -q '.[].baseRefName' 2>/dev/null); then
-      cfg_find_clone ghUser "$m" && why="as $CFG_VAL" || why="as gh's active account; if another \`gh auth login\` account can see it: onetree init --gh-user <login>"
+      [[ -n "$GHU" ]] && why="as $GHU" || why="as gh's active account; if another \`gh auth login\` account can see it: onetree init --gh-user <login>"
       printf 'onetree: note: gh could not list pull requests on %s (%s); PR states read UNKNOWN until it can\n' "$slug" "$why" >&2
       return 0
     fi
@@ -1056,7 +1064,7 @@ info_json() {  # main -> the effective config plus, under sources, the layer eac
   if cfg integration "$m" >/dev/null; then isrc=$(cfg_src integration "$m")
   elif git -C "$m" symbolic-ref -q --short "refs/remotes/$RB/HEAD" >/dev/null 2>&1; then isrc="remote-head"
   else isrc=default; fi
-  cfg_find_clone ghUser "$m" && { ghu=$CFG_VAL; ghs=$CFG_SRC; }
+  gh_env "$m"; ghu=$GHU; ghs=$GHU_SRC
   production "$m" && prod=true; [[ $prod == true && $reg == true ]] && conflict=true; dev=$(dev_clone "$m")
   deps_state "$m" "$m"
   jq -cn --arg repo "$(basename "$m")" --arg main "$m" --argjson registered "$reg" --argjson guard "$(guarded "$m" && echo true || echo false)" \
@@ -2783,7 +2791,7 @@ cmd_info() {
   production "$main" && prod=yes; dev=$(dev_clone "$main")
   printf 'repo          %s\nmain          %s\nregistered    %s\nproduction    %s\nproductionConflict %s\ndevClone      %s\nguard         %s\nintegration   %s\n' "$(basename "$main")" "$main" "$reg" "$prod" "$([[ $reg == yes && $prod == yes ]] && echo yes || echo no)" "${dev:-(not set)}" "$(cfg guard "$main" false)" "$int"
   printf 'remote        %s (%s) %s\npushRemote    %s (%s) %s\n' "$RB" "$RB_SRC" "$(remote_slug "$main" "$RB")" "$RP" "$RP_SRC" "$(remote_slug "$main" "$RP")"
-  if cfg_find_clone ghUser "$main"; then ghu="$CFG_VAL ($CFG_SRC)"; else ghu="(gh's active account)"; fi
+  gh_env "$main"; if [[ -n "$GHU" ]]; then ghu="$GHU ($GHU_SRC)"; else ghu="(gh's active account)"; fi
   wr=$(wr_entries "$main" | tr '\n' ' '); wr=${wr% }
   if lock_ignored "$main"; then wr="${wr:-(none)} (onetree.lockIgnored: listed paths only)"; else wr="gitignored paths${wr:+, and listed: $wr}"; fi
   cp=$(copy_list "$main"); [[ -f "$main/.worktreeinclude" ]] && cp=".worktreeinclude${cp:+, and: $cp}"
